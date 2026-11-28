@@ -78,6 +78,7 @@ typedef int32_t  __s32;
 #define R1_HC_SYNC_MOD_TABLE     0x53555254ULL /* "SURT": sync module/extable/bugtable snapshot */
 #define R1_HC_SET_LLM            0x5355524CULL /* "SURL": attach/detach NPT-isolated .r1m LLM */
 #define R1_HC_NPT_FLUSH          0x5355524EULL /* "SURN": flush NPT ASID on calling CPU */
+#define R1_HC_RZV_JOIN           0x5355525AULL /* "SURZ": NMI worker joins Ring -1 rendezvous */
 
 #define R1_MAX_SUBSYS_RULES 64U
 #define R1_SUBSYS_NAME_LEN  32U

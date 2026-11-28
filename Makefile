@@ -3,27 +3,18 @@ KVER ?= $(shell uname -r)
 KDIR ?= /lib/modules/$(KVER)/build
 CC   ?= gcc
 PYTHON ?= python3
-
-BUILD_DIR := build
-UNIT_BIN  := $(BUILD_DIR)/test_unit
-TINY_R1M  := $(BUILD_DIR)/tiny_test.r1m
-COMMON_CFLAGS := -O2 -Wall -Wextra -Werror -Iinclude
-
 LLVM ?= 1
 KBUILD_ARGS := LLVM=$(LLVM)
 
-.PHONY: all unit test-unit module guest-mods test-nested bench-nested clean
+BUILD_DIR := build
+UNIT_BIN  := $(BUILD_DIR)/test_unit
+CTL_BIN   := $(BUILD_DIR)/surgeonctl
+TINY_R1M  := $(BUILD_DIR)/tiny_test.r1m
+COMMON_CFLAGS := -O2 -Wall -Wextra -Werror -Iinclude
 
-all: unit module guest-mods
+.PHONY: all unit test-unit tools module guest-mods test-nested bench-nested clean
 
-module:
-	$(MAKE) -C $(KDIR) M=$(CURDIR)/kernel $(KBUILD_ARGS) modules
-
-guest-mods:
-	$(MAKE) -C $(KDIR) M=$(CURDIR)/tests/guest_mods $(KBUILD_ARGS) modules
-
-test-nested: module guest-mods
-	$(PYTHON) tests/scripts/run_nested_tests.py --suite m2 --smp 8 --mem 6
+all: unit tools module guest-mods
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
@@ -43,6 +34,20 @@ unit: $(UNIT_BIN) $(TINY_R1M)
 
 test-unit: unit
 	./$(UNIT_BIN) $(TINY_R1M)
+
+tools: $(CTL_BIN)
+
+$(CTL_BIN): tools/surgeonctl.c include/r1_uapi.h | $(BUILD_DIR)
+	$(CC) $(COMMON_CFLAGS) $< -o $@
+
+module:
+	$(MAKE) -C $(KDIR) M=$(CURDIR)/kernel $(KBUILD_ARGS) modules
+
+guest-mods:
+	$(MAKE) -C $(KDIR) M=$(CURDIR)/tests/guest_mods $(KBUILD_ARGS) modules
+
+test-nested: module guest-mods tools
+	$(PYTHON) tests/scripts/run_nested_tests.py --suite all --smp 8 --mem 6
 
 clean:
 	rm -rf $(BUILD_DIR)

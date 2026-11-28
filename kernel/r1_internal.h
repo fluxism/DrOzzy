@@ -239,6 +239,8 @@ struct r1_ring0_ctl {
 	u32  mode;
 	bool cpu_virt[R1_MAX_CPUS_TRACKED];
 	struct r1_fault_packet *fault_pkts[R1_MAX_CPUS_TRACKED];
+	atomic_t rzv_active;
+	atomic_t rzv_nmi_pending[R1_MAX_CPUS_TRACKED];
 };
 
 extern struct r1_global *g_r1;
@@ -285,10 +287,36 @@ u64  r1_vmmcall_4(u64 rax, u64 rbx, u64 rcx, u64 rdx,
 bool r1_cpuid_hypervisor_present(void);
 void r1_fill_status_uapi(struct r1_status_uapi *st);
 
-/* M3/M4/M5 hooks (stubbed cleanly in M2, filled in M3/M4/M5) */
+/* M3/M4/M5 hooks */
 int  r1_fault_hook_init(void);
 void r1_fault_hook_exit(void);
-int  r1_chardev_init(void);
-void r1_chardev_exit(void);
+void r1_sync_modules_to_ring1(void);
+
+/* Rendezvous (kernel/r1_rendezvous.c) */
+void r1_surgeon_lock_acquire(struct r1_global *g, struct r1_cpu *c);
+void r1_surgeon_lock_release(struct r1_global *g);
+int  r1_rendezvous_begin(struct r1_global *g, struct r1_cpu *leader, u32 mode);
+void r1_rendezvous_end(struct r1_global *g, struct r1_cpu *leader);
+void r1_rendezvous_worker_join(struct r1_global *g, struct r1_cpu *c);
+bool r1_rendezvous_handle_nmi(struct r1_global *g, struct r1_cpu *c);
+
+/* Surgeon & Patcher (kernel/r1_patcher.c) */
+int  r1_surgeon_handle_hw_fault(struct r1_global *g, struct r1_cpu *c,
+				u32 vector, u64 err, u64 cr2, u32 source);
+void r1_surgeon_handle_escalated_fault(struct r1_global *g, struct r1_cpu *c,
+				       struct r1_fault_packet *pkt);
+u32  r1_surgeon_rollback_patch(struct r1_global *g, struct r1_cpu *c, u32 patch_id);
+u32  r1_surgeon_read_events(struct r1_global *g, u64 after_seq,
+			    struct r1_event_uapi *dst, u32 max_events);
+u32  r1_surgeon_read_patches(struct r1_global *g,
+			     struct r1_patch_entry_uapi *dst, u32 max_patches);
+void r1_surgeon_set_policy(struct r1_global *g, const struct r1_policy_uapi *in);
+void r1_surgeon_get_policy(struct r1_global *g, struct r1_policy_uapi *out);
+
+/* Tier 1 LLM worker hook (implemented in M4, stubbed in M3) */
+void r1_llm_worker_exec(struct r1_global *g, struct r1_cpu *c,
+			r1_parallel_fn_t fn, int tid, int nthreads, void *ctx);
+bool r1_llm_try_triage(struct r1_global *g, struct r1_cpu *c,
+		       const r1_fault_info_t *info, r1_verdict_t *out);
 
 #endif /* R1_INTERNAL_H */

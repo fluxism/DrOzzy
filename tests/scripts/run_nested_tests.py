@@ -2,7 +2,7 @@
 """
 Automated Nested-SVM QEMU/KVM Test Harness for DrOzzy (ring1_surgeon.ko).
 Boots the host's exact CachyOS Linux kernel with 8 vCPUs and 6 GiB RAM (>4 GiB
-physical addressing) under nested AMD SVM (-machine q35,accel=kvm -cpu host,+svm)
+physical addressing) under nested AMD SVM (-machine q35,accel=kvm -cpu host,+svm,+topoext)
 and runs automated verification suites without touching the live host OS.
 """
 from __future__ import annotations
@@ -47,7 +47,8 @@ def copy_elf_deps(work_dir: str, elf_path: str) -> None:
 
 
 def build_initramfs(work_dir: str, init_script: str, extra_files: dict[str, str]) -> str:
-    for d in ["bin", "sbin", "lib", "lib64", "usr/lib", "proc", "sys", "dev", "etc", "tmp", "lib/modules", "var/lib/ring1-surgeon"]:
+    for d in ["bin", "sbin", "lib", "lib64", "usr/lib", "proc", "sys", "dev", "etc", "tmp",
+              "lib/modules", "var/lib/ring1-surgeon"]:
         os.makedirs(os.path.join(work_dir, d), exist_ok=True)
 
     bb_dst = os.path.join(work_dir, "bin", "busybox")
@@ -63,7 +64,6 @@ def build_initramfs(work_dir: str, init_script: str, extra_files: dict[str, str]
         if not os.path.exists(link):
             os.symlink("busybox", link)
 
-    # Copy essential host utilities missing from mkinitcpio's minimal busybox
     for tool_path, aliases in [
         ("/usr/bin/mount", ["mount"]),
         ("/usr/bin/umount", ["umount"]),
@@ -94,6 +94,7 @@ def build_initramfs(work_dir: str, init_script: str, extra_files: dict[str, str]
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copy2(src_path, dst)
         if not src_path.endswith(".ko") and not src_path.endswith(".r1m"):
+            os.chmod(dst, 0o755)
             copy_elf_deps(work_dir, src_path)
 
     init_path = os.path.join(work_dir, "init")
@@ -107,16 +108,19 @@ def build_initramfs(work_dir: str, init_script: str, extra_files: dict[str, str]
     return out_cpio
 
 
-def run_qemu(initrd: str, smp: int = 8, mem_gb: int = 6, timeout_s: int = 120, cpu: str = "host,+svm,+topoext") -> tuple[int, str]:
+def run_qemu(initrd: str, smp: int = 8, mem_gb: int = 6, timeout_s: int = 120,
+             cpu: str = "host,+svm,+topoext", extra_cmdline: str = "") -> tuple[int, str]:
+    cmdline = f"console=ttyS0,115200 earlyprintk=serial,ttyS0,115200 panic=1 {extra_cmdline}".strip()
+    smp_arg = "1" if smp == 1 else f"{smp},sockets=1,cores={max(1, smp // 2)},threads=2"
     cmd = [
         "qemu-system-x86_64",
         "-machine", "q35,accel=kvm",
         "-cpu", cpu,
-        "-smp", f"{smp},sockets=1,cores={max(1, smp // 2)},threads=2",
+        "-smp", smp_arg,
         "-m", f"{mem_gb}G",
         "-kernel", VMLINUZ,
         "-initrd", initrd,
-        "-append", "console=ttyS0,115200 earlyprintk=serial,ttyS0,115200 panic=1",
+        "-append", cmdline,
         "-display", "none",
         "-serial", "stdio",
         "-monitor", "none",
@@ -152,70 +156,57 @@ check() {
 }
 
 echo "=== M2 NESTED-SVM SMP + >4GiB + NPT + LIFECYCLE SUITE ==="
-echo "Kernel: $(uname -r) | CPUs: $(nproc) | MemTotal: $(awk '/MemTotal/{print $2,$3}' /proc/meminfo)"
-echo "High RAM check: $(grep 'System RAM' /proc/iomem | tail -n 3 | tr '\n' '; ')"
-
-# 1. Load hypervisor and test module
 insmod /lib/modules/ring1_surgeon.ko
-RC_INS=$?
-check "insmod ring1_surgeon.ko succeeds" "[ $RC_INS -eq 0 ]"
-
+check "insmod ring1_surgeon.ko succeeds" "[ $? -eq 0 ]"
 insmod /lib/modules/ring1_test_fault.ko
 check "insmod ring1_test_fault.ko succeeds" "[ $? -eq 0 ]"
 
-cat /proc/ring1_surgeon
-
-# 2. Verify all 8 vCPUs virtualized (CPUID + VMMCALL + SVM hidden)
 echo verify_all_cpus > /proc/ring1_test
 RES_CPUS=$(cat /proc/ring1_test)
 echo "$RES_CPUS"
-check "all 8 vCPUs virtualized via CPUID+VMMCALL" "echo '$RES_CPUS' | grep -q 'status=PASS'"
+check "all 8 vCPUs virtualized via CPUID+VMMCALL" "echo '$RES_CPUS' | grep -q 'status=PASS online=8'"
 
-# 3. Verify hardware AMD NPT isolation (#NPF blocks Ring 0 write to Ring -1 private page)
 echo npf_test > /proc/ring1_test
 RES_NPF=$(cat /proc/ring1_test)
 echo "$RES_NPF"
 check "NPT isolation traps #NPF and protects Ring -1 canary" "echo '$RES_NPF' | grep -q 'status=PASS'"
 
-# 4. Verify CPU hotplug offline/online (cpu3)
 echo 0 > /sys/devices/system/cpu/cpu3/online
 echo verify_all_cpus > /proc/ring1_test
 RES_OFF=$(cat /proc/ring1_test)
-echo "After cpu3 offline: $RES_OFF"
 check "7 online vCPUs remain virtualized after cpu3 offline" "echo '$RES_OFF' | grep -q 'status=PASS online=7'"
 
 echo 1 > /sys/devices/system/cpu/cpu3/online
 echo verify_all_cpus > /proc/ring1_test
 RES_ON=$(cat /proc/ring1_test)
-echo "After cpu3 online: $RES_ON"
 check "cpu3 automatically re-virtualized via cpuhp online" "echo '$RES_ON' | grep -q 'status=PASS online=8'"
 
-# 5. Verify REAL suspend/resume PM lifecycle (s2idle via pm_test=devices AND S3 via pm_test=core!)
-if [ -w /sys/power/pm_test ]; then
-    echo devices > /sys/power/pm_test
-    echo freeze > /sys/power/state
+echo devices > /sys/power/pm_test
+echo freeze > /sys/power/state
+echo none > /sys/power/pm_test
+echo verify_all_cpus > /proc/ring1_test
+RES_PM=$(cat /proc/ring1_test)
+check "s2idle PM prepare/resume fired in dmesg" "dmesg | grep -q 'PM resume -> re-virtualized all CPUs (rc=0)'"
+check "s2idle suspend/resume re-virtualizes all 8 CPUs" "echo '$RES_PM' | grep -q 'status=PASS online=8'"
+
+if grep -q 'mem' /sys/power/state; then
+    echo core > /sys/power/pm_test
+    echo mem > /sys/power/state
     echo none > /sys/power/pm_test
     echo verify_all_cpus > /proc/ring1_test
-    RES_PM=$(cat /proc/ring1_test)
-    echo "After s2idle (freeze) suspend/resume: $RES_PM"
-    check "s2idle PM prepare/resume fired in dmesg" "dmesg | grep -q 'PM resume -> re-virtualized all CPUs (rc=0)'"
-    check "s2idle suspend/resume devirtualizes and re-virtualizes all 8 CPUs" "echo '$RES_PM' | grep -q 'status=PASS online=8'"
-
-    if grep -q 'mem' /sys/power/state; then
-        echo core > /sys/power/pm_test
-        echo mem > /sys/power/state
-        echo none > /sys/power/pm_test
-        echo verify_all_cpus > /proc/ring1_test
-        RES_S3=$(cat /proc/ring1_test)
-        echo "After S3 (mem+core) suspend/resume: $RES_S3"
-        check "S3 core suspend/resume (cpuhp + syscore) re-virtualizes all 8 CPUs" "echo '$RES_S3' | grep -q 'status=PASS online=8'"
-    fi
-else
-    echo "[FAIL] /sys/power/pm_test unavailable"
-    FAIL=$((FAIL + 1))
+    RES_S3=$(cat /proc/ring1_test)
+    check "S3 core suspend/resume re-virtualizes all 8 CPUs" "echo '$RES_S3' | grep -q 'status=PASS online=8'"
 fi
 
-# 6. Verify 10x rmmod devirtualization + insmod reload cycles!
+# Pause-for-KVM & Resume lifecycle test
+surgeonctl pause-for-kvm
+echo verify_all_cpus > /proc/ring1_test
+check "pause-for-kvm cleanly devirtualizes all CPUs" "grep -q 'ok=0 fail=8' /proc/ring1_test"
+surgeonctl resume
+echo verify_all_cpus > /proc/ring1_test
+check "resume re-virtualizes all 8 CPUs" "grep -q 'status=PASS online=8' /proc/ring1_test"
+
+# 10x rmmod + insmod reload cycles
 RELOAD_OK=1
 for i in 1 2 3 4 5 6 7 8 9 10; do
     rmmod ring1_surgeon || { RELOAD_OK=0; break; }
@@ -228,47 +219,220 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
 done
 check "10x clean rmmod devirtualization + reload cycles" "[ $RELOAD_OK -eq 1 ]"
 
-# Final clean unload
 rmmod ring1_test_fault
 rmmod ring1_surgeon
-check "final clean rmmod leaves no Ring -1 hypervisor" "[ $? -eq 0 ]"
-
+check "final clean rmmod succeeds" "[ $? -eq 0 ]"
 echo "=== M2_SUMMARY FAIL=$FAIL ==="
 poweroff -f
 """
 
+M3_MAIN_INIT = r"""#!/bin/sh
+export PATH=/bin:/sbin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+echo 7 > /proc/sys/kernel/printk
+
+FAIL=0
+check() {
+    name="$1"
+    cond="$2"
+    if eval "$cond"; then
+        echo "[PASS] $name"
+    else
+        echo "[FAIL] $name"
+        FAIL=$((FAIL + 1))
+    fi
+}
+
+echo "=== M3 FAULT-RECOVERY MATRIX (ENFORCE + ROLLBACK + STRICT-PF + STORM) ==="
+insmod /lib/modules/ring1_surgeon.ko start_mode=1
+check "insmod ring1_surgeon.ko start_mode=1 (enforce)" "[ $? -eq 0 ]"
+insmod /lib/modules/ring1_test_fault.ko
+check "insmod ring1_test_fault.ko" "[ $? -eq 0 ]"
+
+# 1. Zero-VMEXIT #PF NULL-pointer store
+echo pf_store > /proc/ring1_test
+R=$(cat /proc/ring1_test); echo "$R"
+check "#PF NULL store healed cleanly in Ring -1 (0-VMEXIT fast path)" "echo '$R' | grep -q 'PF_STORE status=PASS'"
+
+# Verify hardware #PF VMEXIT counter is still 0 in default fast-path mode!
+ST=$(surgeonctl status --json); echo "$ST"
+check "zero hardware #PF VMEXITs in default fast-path mode" "echo '$ST' | grep -q '\"vmexit_pf\":0'"
+
+# 2. Zero-VMEXIT #PF NULL-pointer register load
+echo pf_load > /proc/ring1_test
+R=$(cat /proc/ring1_test); echo "$R"
+check "#PF NULL load healed cleanly (destination register zeroed)" "echo '$R' | grep -q 'PF_LOAD status=PASS val=0x0'"
+
+# 3. Hardware #DE divide-by-zero
+echo de > /proc/ring1_test
+R=$(cat /proc/ring1_test); echo "$R"
+check "#DE div-by-zero healed cleanly (quotient=0, rem=0)" "echo '$R' | grep -q 'DE_TEST status=PASS quot_or_rem=0'"
+
+# 4. Hardware #UD non-BUG ud2 trap
+echo ud > /proc/ring1_test
+R=$(cat /proc/ring1_test); echo "$R"
+check "#UD non-BUG ud2 healed cleanly" "echo '$R' | grep -q 'UD_TEST status=PASS'"
+echo check_ud_bytes > /proc/ring1_test
+R=$(cat /proc/ring1_test); echo "After #UD heal: $R"
+check "#UD .text bytes patched to 90 90" "echo '$R' | grep -q 'UD_BYTES 90 90'"
+
+# 5. Benign _ASM_EXTABLE control (PASS_TO_LINUX)
+echo extable > /proc/ring1_test
+R=$(cat /proc/ring1_test); echo "$R"
+check "_ASM_EXTABLE get_user(0x10) handled natively -> -14" "echo '$R' | grep -q 'EXTABLE_TEST status=PASS rc=-14'"
+
+# 6. Benign WARN_ON_ONCE control (PASS_TO_LINUX via __bug_table)
+echo warn > /proc/ring1_test
+R=$(cat /proc/ring1_test); echo "$R"
+check "WARN_ON_ONCE delegated to Linux natively (not patched)" "echo '$R' | grep -q 'WARN_TEST status=PASS'"
+
+# 7. Patch Ledger inspection & Rollback + Re-heal test!
+echo "--- PATCH LEDGER BEFORE ROLLBACK ---"
+surgeonctl patches
+RB_OUT=$(surgeonctl rollback --all)
+echo "Rollback: $RB_OUT"
+check "rollback restored all 4 active patches" "echo '$RB_OUT' | grep -q 'rolled_back=4'"
+echo check_ud_bytes > /proc/ring1_test
+R=$(cat /proc/ring1_test); echo "After rollback: $R"
+check "#UD .text bytes restored cleanly to 0f 0b after rollback" "echo '$R' | grep -q 'UD_BYTES 0f 0b'"
+
+# Re-trigger #UD after rollback to prove live re-healing works!
+echo ud > /proc/ring1_test
+R=$(cat /proc/ring1_test); echo "Re-heal #UD: $R"
+check "#UD healed cleanly a second time after rollback" "echo '$R' | grep -q 'UD_TEST status=PASS'"
+
+# 8. Strict-PF hardware #PF mode test (verifies hw #PF intercept + extable PASS_TO_LINUX + NULL heal)
+surgeonctl mode strict-pf
+echo extable > /proc/ring1_test
+R=$(cat /proc/ring1_test); echo "strict-pf extable: $R"
+check "strict-pf mode delegates _ASM_EXTABLE to Linux -> -14" "echo '$R' | grep -q 'EXTABLE_TEST status=PASS rc=-14'"
+echo ud_strict_pf > /proc/ring1_test
+R=$(cat /proc/ring1_test); echo "strict-pf store: $R"
+check "strict-pf mode heals NULL store directly on hw #PF VMEXIT" "echo '$R' | grep -q 'STRICT_PF_STORE status=PASS'"
+ST=$(surgeonctl status --json)
+check "strict-pf mode recorded hardware #PF VMEXITs > 0" "! echo '$ST' | grep -q '\"vmexit_pf\":0'"
+
+# Switch back to zero-VMEXIT enforce mode for concurrent 8-CPU fault storm!
+surgeonctl mode enforce
+
+# 9. Concurrent 8-CPU Multi-Core Fault Storm!
+echo storm > /proc/ring1_test
+R=$(cat /proc/ring1_test); echo "$R"
+check "8-CPU concurrent fault storm (#UD + #PF) survived with zero deadlocks" "echo '$R' | grep -q 'STORM_TEST status=PASS threads=8 survived=8'"
+
+echo "--- FINAL RING -1 STATUS & EVENTS ---"
+surgeonctl status
+surgeonctl events
+
+rmmod ring1_test_fault
+rmmod ring1_surgeon
+check "clean rmmod after full M3 fault matrix" "[ $? -eq 0 ]"
+echo "=== M3_MAIN_SUMMARY FAIL=$FAIL ==="
+poweroff -f
+"""
+
+M3_HAZARD_INIT_TMPL = r"""#!/bin/sh
+export PATH=/bin:/sbin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+echo 7 > /proc/sys/kernel/printk
+echo 0 > /proc/sys/kernel/panic_on_oops
+
+insmod /lib/modules/ring1_surgeon.ko start_mode={start_mode}
+insmod /lib/modules/ring1_test_fault.ko
+{extra_setup}
+
+echo "=== HAZARD SUB-TEST: {label} ==="
+# Run triggering command in a background/subshell so parent survives non-fatal task oops if possible
+( echo {trigger_cmd} > /proc/ring1_test )
+sleep 1
+echo "--- EVENTS AFTER {label} ---"
+surgeonctl events
+echo "--- STATUS AFTER {label} ---"
+surgeonctl status --json
+echo "=== HAZARD_DONE {label} ==="
+poweroff -f
+"""
+
+
+def run_one_vm(label: str, init_script: str, extra_files: dict[str, str],
+               smp: int, mem_gb: int, timeout_s: int = 90) -> tuple[int, str]:
+    with tempfile.TemporaryDirectory(prefix=f"drozzy_{label}_") as tmp:
+        root_dir = os.path.join(tmp, "rootfs")
+        os.makedirs(root_dir)
+        initrd = build_initramfs(root_dir, init_script, extra_files)
+        return run_qemu(initrd, smp=smp, mem_gb=mem_gb, timeout_s=timeout_s)
+
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--suite", default="m2", choices=["m2"])
+    ap.add_argument("--suite", default="all", choices=["m2", "m3", "all"])
     ap.add_argument("--smp", type=int, default=8)
     ap.add_argument("--mem", type=int, default=6)
     args = ap.parse_args()
 
     hv_ko = os.path.join(ROOT, "kernel", "ring1_surgeon.ko")
     test_ko = os.path.join(ROOT, "tests", "guest_mods", "ring1_test_fault.ko")
-    for p in [hv_ko, test_ko]:
+    ctl_bin = os.path.join(ROOT, "build", "surgeonctl")
+    for p in [hv_ko, test_ko, ctl_bin]:
         if not os.path.exists(p):
-            print(f"[ERROR] Missing built module: {p}", file=sys.stderr)
+            print(f"[ERROR] Missing built artifact: {p}", file=sys.stderr)
             sys.exit(1)
 
-    with tempfile.TemporaryDirectory(prefix="drozzy_vm_") as tmp:
-        root_dir = os.path.join(tmp, "rootfs")
-        os.makedirs(root_dir)
-        initrd = build_initramfs(
-            root_dir,
-            M2_INIT,
-            {
-                "/lib/modules/ring1_surgeon.ko": hv_ko,
-                "/lib/modules/ring1_test_fault.ko": test_ko,
-            },
-        )
-        rc, out = run_qemu(initrd, smp=args.smp, mem_gb=args.mem, timeout_s=120)
+    common_files = {
+        "/lib/modules/ring1_surgeon.ko": hv_ko,
+        "/lib/modules/ring1_test_fault.ko": test_ko,
+        "/bin/surgeonctl": ctl_bin,
+    }
+
+    overall_fail = 0
+
+    if args.suite in ("m2", "all"):
+        print("\n>>> RUNNING SUITE: M2 (SMP + >4GiB + NPT + Hotplug + s2idle/S3 + KVM-pause + 10x Reload)")
+        rc, out = run_one_vm("m2", M2_INIT, common_files, args.smp, args.mem, timeout_s=120)
         print(out)
         if "=== M2_SUMMARY FAIL=0 ===" not in out:
-            print(f"[HARNESS] FAILED (qemu rc={rc})", file=sys.stderr)
-            sys.exit(1)
-        print("[HARNESS] ALL M2 NESTED-SVM TESTS PASSED!")
+            print(f"[HARNESS] M2 FAILED (rc={rc})", file=sys.stderr)
+            overall_fail += 1
+
+    if args.suite in ("m3", "all"):
+        print("\n>>> RUNNING SUITE: M3-MAIN (#PF/#DE/#UD/extable/WARN/rollback/strict-pf/8-CPU storm)")
+        rc, out = run_one_vm("m3_main", M3_MAIN_INIT, common_files, args.smp, args.mem, timeout_s=120)
+        print(out)
+        if "=== M3_MAIN_SUMMARY FAIL=0 ===" not in out:
+            print(f"[HARNESS] M3-MAIN FAILED (rc={rc})", file=sys.stderr)
+            overall_fail += 1
+
+        # Hazard sub-VMs: prove audit mode, spinlock-held fault, IRQ-context fault, and denylist
+        # are ALL cleanly refused (never unsafely mutated!)
+        hazards = [
+            ("audit_mode", 0, "", "audit_pf", "action=AUDIT_ONLY", "ERROR_AUDIT_PF_SURVIVED"),
+            ("lock_held",  1, "", "lock_fault", "action=HALT_FOR_DUMP", "ERROR_LOCK_FAULT_SURVIVED"),
+            ("irq_ctx",    1, "", "irq_fault", "Fatal exception in interrupt", "ERROR_IRQ_FAULT_SURVIVED"),
+            ("denylist",   1, "surgeonctl policy deny ring1_test_fault", "pf_store", "action=HALT_FOR_DUMP", "PF_STORE status=PASS"),
+        ]
+        for label, smode, setup, trig, must_have, must_not in hazards:
+            print(f"\n>>> RUNNING SUITE: M3-HAZARD ({label})")
+            init_s = M3_HAZARD_INIT_TMPL.format(
+                start_mode=smode, extra_setup=setup, label=label, trigger_cmd=trig
+            )
+            rc, out = run_one_vm(f"m3_{label}", init_s, common_files, 4, 4, timeout_s=45)
+            print(out[-2500:])
+            ok = (must_have in out) and (must_not not in out)
+            if ok:
+                print(f"[PASS] M3-HAZARD {label}: safely refused/audited ({must_have})")
+            else:
+                print(f"[FAIL] M3-HAZARD {label}: expected '{must_have}' and no '{must_not}'", file=sys.stderr)
+                overall_fail += 1
+
+    if overall_fail != 0:
+        print(f"\n[HARNESS] SUITE FAILED (failures={overall_fail})", file=sys.stderr)
+        sys.exit(1)
+
+    print("\n[HARNESS] ALL NESTED-SVM TEST SUITES PASSED!")
 
 
 if __name__ == "__main__":

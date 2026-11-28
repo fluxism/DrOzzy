@@ -114,11 +114,15 @@ int r1_svm_check_hardware(struct r1_global *g)
 	if (b & (1U << 5))  feat |= R1_FEAT_AVX2;
 	if (b & (1U << 16)) feat |= R1_FEAT_AVX512;
 
-	/* x2APIC detection */
+	/* x2APIC vs xAPIC MMIO setup for Ring -1 NMI rendezvous IPIs */
 	apic_base = r1_rdmsr_raw(R1_MSR_APIC_BASE);
 	if (apic_base & R1_APIC_BASE_EXTD) {
 		feat |= R1_FEAT_X2APIC;
 		g->x2apic_enabled = true;
+	} else {
+		void __iomem *mmio = ioremap(apic_base & R1_PT_ADDR_MASK, PAGE_SIZE);
+		if (mmio)
+			g->lapic_mmio_va = (u64)mmio;
 	}
 
 	g->svm_features = feat;
@@ -259,6 +263,7 @@ int r1_svm_alloc_cpus(struct r1_global *g)
 		if (!c->fault_pkt)
 			return -ENOMEM;
 
+		g_r0_ctl.fault_pkts[cpu] = c->fault_pkt;
 		g->cpus[cpu] = c;
 	}
 
@@ -285,7 +290,12 @@ void r1_svm_free_cpus(struct r1_global *g)
 		if (c->guest_vmcb)
 			free_page((unsigned long)c->guest_vmcb);
 		free_page((unsigned long)c);
+		g_r0_ctl.fault_pkts[i] = NULL;
 		g->cpus[i] = NULL;
+	}
+	if (g->lapic_mmio_va) {
+		iounmap((void __iomem *)g->lapic_mmio_va);
+		g->lapic_mmio_va = 0;
 	}
 	if (g->canary_page) {
 		free_page((unsigned long)g->canary_page);
@@ -392,10 +402,12 @@ static void setup_guest_vmcb(struct r1_global *g, struct r1_cpu *c)
 	v->save.dr7   = dr7;
 	v->save.g_pat = pat;
 
-	/* Control area: minimal intercepts for negligible steady-state overhead */
+	/* Control area: minimal intercepts for negligible steady-state overhead.
+	 * Note: INTERCEPT_NMI is 0 so normal perf/watchdog NMIs incur 0 VMEXITs;
+	 * Ring -1 SMP rendezvous NMIs enter via NMI_FLAG_FIRST -> VMMCALL(R1_HC_RZV_JOIN). */
 	v->control.intercept_exceptions = compute_exception_intercepts(g);
 	v->control.intercept_misc1 = R1_INTERCEPT_CPUID | R1_INTERCEPT_MSR_PROT |
-				     R1_INTERCEPT_SHUTDOWN | R1_INTERCEPT_NMI;
+				     R1_INTERCEPT_SHUTDOWN;
 	v->control.intercept_misc2 = R1_INTERCEPT_VMRUN | R1_INTERCEPT_VMMCALL |
 				     R1_INTERCEPT_VMLOAD | R1_INTERCEPT_VMSAVE |
 				     R1_INTERCEPT_STGI | R1_INTERCEPT_CLGI |
@@ -539,6 +551,100 @@ static notrace int handle_vmmcall(struct r1_global *g, struct r1_cpu *c)
 		return 0;
 	}
 
+	if (cmd == R1_HC_ESCALATE_FAULT) {
+		if (v->save.cpl != 0) {
+			inject_exception(v, 13, true, 0);
+			return 0;
+		}
+		r1_surgeon_handle_escalated_fault(g, c, (struct r1_fault_packet *)c->regs.rbx);
+		v->save.rax = 0;
+		advance_rip(v, 3);
+		return 0;
+	}
+
+	if (cmd == R1_HC_READ_EVENTS) {
+		if (v->save.cpl != 0) {
+			inject_exception(v, 13, true, 0);
+			return 0;
+		}
+		v->save.rax = r1_surgeon_read_events(g, c->regs.rbx,
+						     (struct r1_event_uapi *)c->regs.rcx,
+						     (u32)c->regs.rdx);
+		advance_rip(v, 3);
+		return 0;
+	}
+
+	if (cmd == R1_HC_READ_PATCHES) {
+		if (v->save.cpl != 0) {
+			inject_exception(v, 13, true, 0);
+			return 0;
+		}
+		v->save.rax = r1_surgeon_read_patches(g,
+						      (struct r1_patch_entry_uapi *)c->regs.rbx,
+						      (u32)c->regs.rcx);
+		advance_rip(v, 3);
+		return 0;
+	}
+
+	if (cmd == R1_HC_ROLLBACK_PATCH) {
+		if (v->save.cpl != 0) {
+			inject_exception(v, 13, true, 0);
+			return 0;
+		}
+		v->save.rax = r1_surgeon_rollback_patch(g, c, (u32)c->regs.rbx);
+		advance_rip(v, 3);
+		return 0;
+	}
+
+	if (cmd == R1_HC_SET_POLICY) {
+		if (v->save.cpl != 0) {
+			inject_exception(v, 13, true, 0);
+			return 0;
+		}
+		if (c->regs.rcx == 0)
+			r1_surgeon_set_policy(g, (const struct r1_policy_uapi *)c->regs.rbx);
+		else
+			r1_surgeon_get_policy(g, (struct r1_policy_uapi *)c->regs.rbx);
+		v->control.intercept_exceptions = compute_exception_intercepts(g);
+		c->dirty_clean_mask |= R1_VMCB_CLEAN_I;
+		v->save.rax = 0;
+		advance_rip(v, 3);
+		return 0;
+	}
+
+	if (cmd == R1_HC_SYNC_MOD_TABLE) {
+		if (v->save.cpl != 0) {
+			inject_exception(v, 13, true, 0);
+			return 0;
+		}
+		if (g->mod_snap && c->regs.rbx) {
+			r1_memcpy(g->mod_snap, (const void *)c->regs.rbx, sizeof(*g->mod_snap));
+			/* Also refresh upper-half kernel PGD entries in Host CR3 for newly loaded modules */
+			{
+				const u64 *guest_pgt = (const u64 *)(g->page_offset_base +
+								     (v->save.cr3 & R1_PT_ADDR_MASK));
+				u64 *host_pgt = (u64 *)g->host_root_pgt;
+				r1_memcpy(&host_pgt[256], &guest_pgt[256], 256 * sizeof(u64));
+			}
+			v->save.rax = 0;
+		} else {
+			v->save.rax = (u64)-EINVAL;
+		}
+		advance_rip(v, 3);
+		return 0;
+	}
+
+	if (cmd == R1_HC_RZV_JOIN) {
+		if (v->save.cpl != 0) {
+			inject_exception(v, 13, true, 0);
+			return 0;
+		}
+		r1_rendezvous_worker_join(g, c);
+		v->save.rax = 0;
+		advance_rip(v, 3);
+		return 0;
+	}
+
 	if (cmd == R1_HC_NPT_FLUSH) {
 		if (v->save.cpl == 0) {
 			c->need_tlb_flush = 1;
@@ -671,8 +777,9 @@ notrace int r1_handle_vmexit(struct r1_cpu *c)
 
 	case R1_VMEXIT_NMI:
 		c->vmexit_nmi++;
-		/* Normal Linux NMI (watchdog/perf): re-inject transparently */
-		inject_nmi(v);
+		/* Absorb Ring -1 SMP rendezvous NMIs; re-inject normal Linux NMIs transparently */
+		if (!r1_rendezvous_handle_nmi(g, c))
+			inject_nmi(v);
 		break;
 
 	case R1_VMEXIT_NPF: {
@@ -702,24 +809,29 @@ notrace int r1_handle_vmexit(struct r1_cpu *c)
 
 	case R1_VMEXIT_EXCP_DE:
 		c->vmexit_de++;
-		inject_exception(v, 0, false, 0);
+		if (r1_surgeon_handle_hw_fault(g, c, 0, 0, 0, R1_SRC_HW_VMEXIT) == 0)
+			inject_exception(v, 0, false, 0);
 		break;
 
 	case R1_VMEXIT_EXCP_UD:
 		c->vmexit_ud++;
-		inject_exception(v, 6, false, 0);
+		if (r1_surgeon_handle_hw_fault(g, c, 6, 0, 0, R1_SRC_HW_VMEXIT) == 0)
+			inject_exception(v, 6, false, 0);
 		break;
 
 	case R1_VMEXIT_EXCP_DF:
 		c->vmexit_df++;
+		r1_surgeon_handle_hw_fault(g, c, 8, info1, 0, R1_SRC_HW_VMEXIT);
 		inject_exception(v, 8, true, (u32)info1);
 		break;
 
 	case R1_VMEXIT_EXCP_PF:
 		c->vmexit_pf++;
-		v->save.cr2 = info2;
-		c->dirty_clean_mask |= R1_VMCB_CLEAN_CR2;
-		inject_exception(v, 14, true, (u32)info1);
+		if (r1_surgeon_handle_hw_fault(g, c, 14, info1, info2, R1_SRC_STRICT_PF) == 0) {
+			v->save.cr2 = info2;
+			c->dirty_clean_mask |= R1_VMCB_CLEAN_CR2;
+			inject_exception(v, 14, true, (u32)info1);
+		}
 		break;
 
 	case R1_VMEXIT_VMRUN:

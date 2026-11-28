@@ -216,6 +216,126 @@ static long r1_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		if (!g_r0_ctl.active)
 			rc = r1_virtualize_all_cpus();
 		break;
+	case R1_IOC_GET_EVENTS: {
+		struct r1_events_req req;
+		struct r1_event_uapi *kbuf;
+		u32 n, copied;
+
+		if (copy_from_user(&req, (void __user *)arg, sizeof(req))) {
+			rc = -EFAULT;
+			break;
+		}
+		n = min_t(u32, req.max_events, R1_EVENT_RING_CAP);
+		if (n == 0) {
+			req.out_count = 0;
+			if (copy_to_user((void __user *)arg, &req, sizeof(req)))
+				rc = -EFAULT;
+			break;
+		}
+		kbuf = kvcalloc(n, sizeof(*kbuf), GFP_KERNEL);
+		if (!kbuf) {
+			rc = -ENOMEM;
+			break;
+		}
+		if (g_r0_ctl.active)
+			copied = (u32)r1_vmmcall_4(R1_HC_READ_EVENTS, req.after_seq,
+						   (u64)kbuf, n, NULL, NULL, NULL);
+		else
+			copied = r1_surgeon_read_events(g_r1, req.after_seq, kbuf, n);
+		req.out_count = copied;
+		if (copied > 0 && copy_to_user((void __user *)(unsigned long)req.user_buf,
+					       kbuf, copied * sizeof(*kbuf)))
+			rc = -EFAULT;
+		else if (copy_to_user((void __user *)arg, &req, sizeof(req)))
+			rc = -EFAULT;
+		kvfree(kbuf);
+		break;
+	}
+	case R1_IOC_GET_PATCHES: {
+		struct r1_patches_req req;
+		struct r1_patch_entry_uapi *kbuf;
+		u32 n, copied;
+
+		if (copy_from_user(&req, (void __user *)arg, sizeof(req))) {
+			rc = -EFAULT;
+			break;
+		}
+		n = min_t(u32, req.max_patches, R1_MAX_PATCH_LEDGER);
+		if (n == 0) {
+			req.out_count = 0;
+			if (copy_to_user((void __user *)arg, &req, sizeof(req)))
+				rc = -EFAULT;
+			break;
+		}
+		kbuf = kvcalloc(n, sizeof(*kbuf), GFP_KERNEL);
+		if (!kbuf) {
+			rc = -ENOMEM;
+			break;
+		}
+		if (g_r0_ctl.active)
+			copied = (u32)r1_vmmcall_4(R1_HC_READ_PATCHES, (u64)kbuf, n, 0,
+						   NULL, NULL, NULL);
+		else
+			copied = r1_surgeon_read_patches(g_r1, kbuf, n);
+		req.out_count = copied;
+		if (copied > 0 && copy_to_user((void __user *)(unsigned long)req.user_buf,
+					       kbuf, copied * sizeof(*kbuf)))
+			rc = -EFAULT;
+		else if (copy_to_user((void __user *)arg, &req, sizeof(req)))
+			rc = -EFAULT;
+		kvfree(kbuf);
+		break;
+	}
+	case R1_IOC_ROLLBACK_PATCH: {
+		struct r1_rollback_req req;
+
+		if (copy_from_user(&req, (void __user *)arg, sizeof(req))) {
+			rc = -EFAULT;
+			break;
+		}
+		if (g_r0_ctl.active)
+			req.rolled_back_count = (u32)r1_vmmcall_4(R1_HC_ROLLBACK_PATCH,
+								  req.patch_id, 0, 0,
+								  NULL, NULL, NULL);
+		else
+			req.rolled_back_count = r1_surgeon_rollback_patch(g_r1, NULL, req.patch_id);
+		if (copy_to_user((void __user *)arg, &req, sizeof(req)))
+			rc = -EFAULT;
+		break;
+	}
+	case R1_IOC_SET_POLICY: {
+		struct r1_policy_uapi *pol = kvzalloc(sizeof(*pol), GFP_KERNEL);
+		if (!pol) {
+			rc = -ENOMEM;
+			break;
+		}
+		if (copy_from_user(pol, (void __user *)arg, sizeof(*pol))) {
+			rc = -EFAULT;
+		} else if (g_r0_ctl.active) {
+			r1_vmmcall_4(R1_HC_SET_POLICY, (u64)pol, 0, 0, NULL, NULL, NULL);
+			g_r0_ctl.mode = pol->mode;
+		} else {
+			r1_surgeon_set_policy(g_r1, pol);
+			g_r0_ctl.mode = pol->mode;
+		}
+		kvfree(pol);
+		break;
+	}
+	case R1_IOC_GET_POLICY: {
+		struct r1_policy_uapi *pol = kvzalloc(sizeof(*pol), GFP_KERNEL);
+		if (!pol) {
+			rc = -ENOMEM;
+			break;
+		}
+		if (g_r0_ctl.active)
+			r1_vmmcall_4(R1_HC_SET_POLICY, (u64)pol, 1, 0, NULL, NULL, NULL);
+		else
+			r1_surgeon_get_policy(g_r1, pol);
+		if (copy_to_user((void __user *)arg, pol, sizeof(*pol)))
+			rc = -EFAULT;
+		kvfree(pol);
+		break;
+	}
 	default:
 		rc = -ENOTTY;
 		break;
@@ -304,9 +424,13 @@ static int __init ring1_surgeon_init(void)
 	if (rc)
 		goto err_alias;
 
-	rc = r1_npt_linux_init(g_r1);
+	rc = r1_fault_hook_init();
 	if (rc)
 		goto err_cpus;
+
+	rc = r1_npt_linux_init(g_r1);
+	if (rc)
+		goto err_hook;
 
 	rc = r1_npt_isolate_priv_pages(g_r1);
 	if (rc)
@@ -373,6 +497,8 @@ err_pm:
 	misc_deregister(&g_r1_misc);
 err_npt:
 	r1_npt_linux_destroy(g_r1);
+err_hook:
+	r1_fault_hook_exit();
 err_cpus:
 	r1_svm_free_cpus(g_r1);
 err_alias:
@@ -414,6 +540,7 @@ static void __exit ring1_surgeon_exit(void)
 
 	if (g_r1) {
 		r1_npt_linux_destroy(g_r1);
+		r1_fault_hook_exit();
 		r1_svm_free_cpus(g_r1);
 		r1_patch_alias_destroy(g_r1);
 		vfree(g_r1);
