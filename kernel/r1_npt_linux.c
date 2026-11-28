@@ -15,7 +15,7 @@
 
 #include "r1_internal.h"
 
-#define R1_NPT_TRACK_MAX 8192U
+#define R1_NPT_TRACK_MAX 65536U
 
 struct r1_npt_linux_ctx {
 	u64 *tracked_pas;
@@ -204,6 +204,8 @@ int r1_npt_isolate_priv_pages(struct r1_global *g)
 	/* 4. Fixed-point self-isolation of ALL NPT page-table pages themselves */
 	for (pass = 0; pass < 16; pass++) {
 		prev_cnt = g_npt_ctx.tracked_cnt;
+		if (prev_cnt >= g_npt_ctx.tracked_cap)
+			return -ENOMEM;
 		for (i = 0; i < prev_cnt; i++) {
 			if (r1_npt_unmap_4k(&g->npt, g_npt_ctx.tracked_pas[i]) != 0)
 				return -ENOMEM;
@@ -211,6 +213,8 @@ int r1_npt_isolate_priv_pages(struct r1_global *g)
 		if (g_npt_ctx.tracked_cnt == prev_cnt)
 			break;
 	}
+	if (g_npt_ctx.tracked_cnt >= g_npt_ctx.tracked_cap)
+		return -ENOMEM;
 
 	pr_info("ring1_surgeon: NPT isolated %llu Ring -1 private 4 KiB pages (%llu table pages, canary GPA=0x%llx)\n",
 		(unsigned long long)g->npt.isolated_pages,

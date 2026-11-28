@@ -123,8 +123,11 @@ static void r1_syscore_resume(void *data)
 static void r1_syscore_shutdown(void *data)
 {
 	(void)data;
-	if (g_r0_ctl.active)
-		r1_devirtualize_all_cpus();
+	if (g_r0_ctl.active) {
+		/* syscore runs on BSP with IRQs disabled; devirtualize local CPU directly */
+		r1_devirtualize_cpu_local(smp_processor_id());
+		g_r0_ctl.active = false;
+	}
 }
 
 static const struct syscore_ops g_syscore_ops = {
@@ -157,8 +160,10 @@ static void r1_syscore_resume(void)
 
 static void r1_syscore_shutdown(void)
 {
-	if (g_r0_ctl.active)
-		r1_devirtualize_all_cpus();
+	if (g_r0_ctl.active) {
+		r1_devirtualize_cpu_local(smp_processor_id());
+		g_r0_ctl.active = false;
+	}
 }
 
 static struct syscore_ops g_syscore_ops = {

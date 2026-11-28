@@ -264,6 +264,19 @@ static void test_policy_and_tier0(void)
 	/* 3l. Adversarial LLM patch (trying to inject jmp) must be rejected */
 	const char *bad_llm = "DIAGNOSIS: Hack.\nACTION: PATCH_BYTES\nPATCH: eb 00 90\n";
 	CHECK(!r1_apply_llm_proposal(&cfg, &f, bad_llm, &v), "reject adversarial LLM jmp patch");
+
+	/* 3m. Immutable Ring -1 core denylist cannot be disabled even when cfg.deny_count == 0 */
+	{
+		r1_policy_cfg_t empty_cfg = cfg;
+		const char *critical_mods[] = { "btrfs", "nvme", "ext4", "mm", "sched", "ring1_surgeon" };
+		empty_cfg.deny_count = 0;
+		for (size_t i = 0; i < sizeof(critical_mods) / sizeof(critical_mods[0]); i++) {
+			r1_fault_info_t cf = f;
+			snprintf(cf.module, sizeof(cf.module), "%s", critical_mods[i]);
+			r1_tier0_triage(&empty_cfg, &cf, &v);
+			CHECK(v.action == R1_ACT_HALT_FOR_DUMP, "immutable core denylist blocks critical subsystem");
+		}
+	}
 }
 
 /* ============================================================================

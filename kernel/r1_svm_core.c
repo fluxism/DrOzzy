@@ -11,6 +11,7 @@
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
 #include <linux/smp.h>
+#include <linux/cpu.h>
 #include <linux/percpu.h>
 #include <linux/preempt.h>
 #include <linux/sched.h>
@@ -473,6 +474,8 @@ static notrace int handle_vmmcall(struct r1_global *g, struct r1_cpu *c)
 			inject_exception(v, 13, true, 0); /* #GP(0) */
 			return 0;
 		}
+		if (g->svm_features & R1_FEAT_V_SPEC_CTRL)
+			r1_wrmsr_raw(R1_MSR_SPEC_CTRL, v->save.spec_ctrl);
 		advance_rip(v, 3);
 		v->save.rax = 0;
 		c->virtualized = 0;
@@ -789,7 +792,7 @@ notrace int r1_handle_vmexit(struct r1_cpu *c)
 
 		c->vmexit_npf++;
 		atomic64_inc(&g->npf_violations);
-		memset(&ev, 0, sizeof(ev));
+		r1_memset(&ev, 0, sizeof(ev));
 		ev.cpu = c->cpu_id;
 		ev.apic_id = c->apic_id;
 		ev.vector = 14;
@@ -803,6 +806,7 @@ notrace int r1_handle_vmexit(struct r1_cpu *c)
 		ev.rip_gpa = info2;
 		r1_memcpy(ev.diagnosis, "NPT isolation violation blocked (#NPF -> #GP(0))", 49);
 		r1_record_event(g, &ev);
+		r1_fb_hud_on_event(g, &ev);
 
 		/* Block access completely (do NOT advance RIP, do NOT map page); inject #GP(0) */
 		inject_exception(v, 13, true, 0);
@@ -853,6 +857,12 @@ notrace int r1_handle_vmexit(struct r1_cpu *c)
 	}
 
 	if (!devirt) {
+		/* Close rendezvous concurrency window: if another CPU began a rendezvous while
+		 * this CPU was inside a fast-path VMEXIT, participate immediately before VMRUN! */
+		if (unlikely(atomic_read(&g->rzv.active)) &&
+		    c->nmi_serviced_epoch < READ_ONCE(g->rzv.epoch))
+			r1_rendezvous_worker_join(g, c);
+
 		if (c->need_tlb_flush) {
 			c->need_tlb_flush = 0;
 			v->control.tlb_control = R1_TLB_CTL_FLUSH_ASID;
@@ -954,6 +964,7 @@ int r1_virtualize_all_cpus(void)
 	atomic_t err = ATOMIC_INIT(0);
 	int rc;
 
+	cpus_read_lock();
 	/* Before on_each_cpu, NPT is OFF on all CPUs so accessing g_r1 is safe */
 	r1_svm_sync_host_pgt(g_r1);
 	g_r1->active = 1;
@@ -967,18 +978,22 @@ int r1_virtualize_all_cpus(void)
 		on_each_cpu(devirt_cpu_ipi, NULL, 1);
 		g_r0_ctl.active = false;
 		g_r1->active = 0;
+		cpus_read_unlock();
 		return rc;
 	}
 	g_r0_ctl.active = true;
+	cpus_read_unlock();
 	return 0;
 }
 
 void r1_devirtualize_all_cpus(void)
 {
+	cpus_read_lock();
 	on_each_cpu(devirt_cpu_ipi, NULL, 1);
 	g_r0_ctl.active = false;
 	if (g_r1)
 		g_r1->active = 0;
+	cpus_read_unlock();
 }
 
 /* ============================================================================

@@ -167,12 +167,29 @@ notrace int r1_rendezvous_begin(struct r1_global *g, struct r1_cpu *leader, u32 
 			send_nmi_to_apic(g, other->apic_id);
 	}
 
-	/* Wait for all other virtualized CPUs to arrive in Ring -1 (bounded ~80ms timeout) */
+	/* Wait for all other virtualized CPUs to arrive in Ring -1 (bounded ~80ms timeout),
+	 * with a 1ms retry nudge in case any peer was exiting a fast-path VMEXIT. */
 	t0 = r1_rdtsc();
-	while (atomic_read(&rzv->arrived) < expected) {
-		if ((r1_rdtsc() - t0) > 250000000ULL)
-			break;
-		cpu_relax();
+	{
+		bool nudged = false;
+		while (atomic_read(&rzv->arrived) < expected) {
+			u64 elapsed = r1_rdtsc() - t0;
+			if (!nudged && elapsed > 3000000ULL) {
+				nudged = true;
+				for (i = 0; i < g->nr_cpus; i++) {
+					struct r1_cpu *other = g->cpus[i];
+					if (!other || i == leader->cpu_id || !READ_ONCE(other->virtualized))
+						continue;
+					if (READ_ONCE(other->nmi_serviced_epoch) < rzv->epoch) {
+						atomic_set(&g_r0_ctl.rzv_nmi_pending[i], 1);
+						send_nmi_to_apic(g, other->apic_id);
+					}
+				}
+			}
+			if (elapsed > 250000000ULL)
+				break;
+			cpu_relax();
+		}
 	}
 
 	return 1 + atomic_read(&rzv->arrived);

@@ -83,12 +83,39 @@ void r1_policy_init_defaults(r1_policy_cfg_t *cfg)
 	}
 }
 
+/* Non-removable core protection list enforced unconditionally inside Ring -1.
+ * Even if userspace clears or misconfigures /etc/ring1-surgeon.conf, Ring -1
+ * refuses live instruction patching in critical storage, MM, scheduler, RCU, or
+ * hypervisor self-code to prevent silent filesystem/memory corruption. */
+static const char *const g_immutable_core_denylist[] = {
+	"btrfs",
+	"nvme",
+	"nvme_core",
+	"ext4",
+	"jbd2",
+	"xfs",
+	"dm_mod",
+	"dm_crypt",
+	"md_mod",
+	"mm",
+	"sched",
+	"__schedule",
+	"rcu",
+	"ring1_surgeon",
+};
+
 bool r1_policy_is_denylisted(const r1_policy_cfg_t *cfg, const char *module, const char *symbol)
 {
+	size_t k;
 	u32 i;
 
 	if (!cfg)
 		return true;
+	for (k = 0; k < ARRAY_SIZE(g_immutable_core_denylist); k++) {
+		if (r1_str_eq_or_prefix(module, g_immutable_core_denylist[k]) ||
+		    r1_str_eq_or_prefix(symbol, g_immutable_core_denylist[k]))
+			return true;
+	}
 	for (i = 0; i < cfg->deny_count && i < R1_MAX_SUBSYS_RULES; i++) {
 		if (r1_str_eq_or_prefix(module, cfg->denylist[i]) ||
 		    r1_str_eq_or_prefix(symbol, cfg->denylist[i]))
