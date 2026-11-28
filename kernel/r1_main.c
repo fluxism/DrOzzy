@@ -99,7 +99,7 @@ static struct notifier_block g_pm_nb = {
 	.priority = 100,
 };
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 19, 0)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
 static int r1_syscore_suspend(void *data)
 {
 	(void)data;
@@ -476,7 +476,7 @@ static int __init ring1_surgeon_init(void)
 	if (rc == 0)
 		g_pm_registered = true;
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 19, 0)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
 	register_syscore(&g_syscore);
 #else
 	register_syscore_ops(&g_syscore_ops);
@@ -508,7 +508,7 @@ err_cpuhp:
 	g_cpuhp_state = CPUHP_INVALID;
 err_pm:
 	if (g_syscore_registered) {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 19, 0)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
 		unregister_syscore(&g_syscore);
 #else
 		unregister_syscore_ops(&g_syscore_ops);
@@ -551,7 +551,7 @@ static void __exit ring1_surgeon_exit(void)
 		g_cpuhp_state = CPUHP_INVALID;
 	}
 	if (g_syscore_registered) {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 19, 0)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
 		unregister_syscore(&g_syscore);
 #else
 		unregister_syscore_ops(&g_syscore_ops);

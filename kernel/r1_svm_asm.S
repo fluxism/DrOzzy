@@ -257,6 +257,7 @@ SYM_FUNC_START(r1_xsetbv0)
 	RET
 SYM_FUNC_END(r1_xsetbv0)
 
-.balign 4096
+/* Pad unused page tail with INT3 (0xCC) so GNU as never emits a synthetic jmp over NOPs */
+.balign 4096, 0xcc
 .globl r1_priv_code_end
 r1_priv_code_end:

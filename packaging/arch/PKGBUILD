@@ -1,7 +1,7 @@
 # Maintainer: fluxism <https://github.com/fluxism/DrOzzy>
 pkgname=ring1-surgeon-dkms
 pkgver=1.0.0
-pkgrel=1
+pkgrel=2
 pkgdesc="Production full-SMP late-launch AMD SVM Ring -1 Kernel Surgeon hypervisor (DKMS + CLI + daemon)"
 arch=('x86_64')
 url="https://github.com/fluxism/DrOzzy"
