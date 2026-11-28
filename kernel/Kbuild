@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-2.0-only
+obj-m := ring1_surgeon.o
+
+ring1_surgeon-y := \
+	r1_main.o \
+	r1_svm_core.o \
+	r1_svm_asm.o \
+	r1_npt_linux.o \
+	../common/r1_x86_decode.o \
+	../common/r1_validator.o \
+	../common/r1_policy.o \
+	../common/r1_npt_core.o
+
+ccflags-y := -I$(src)/../include -Wall -Wno-unused-parameter
+
+# Ring -1 Host Mode code MUST NOT emit %gs stack protector checks!
+CFLAGS_r1_svm_core.o    += -fno-stack-protector
+CFLAGS_r1_npt_linux.o   += -fno-stack-protector
+CFLAGS_../common/r1_x86_decode.o += -fno-stack-protector
+CFLAGS_../common/r1_validator.o  += -fno-stack-protector
+CFLAGS_../common/r1_policy.o     += -fno-stack-protector
+CFLAGS_../common/r1_npt_core.o   += -fno-stack-protector
+OBJECT_FILES_NON_STANDARD_r1_svm_asm.o := y

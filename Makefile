@@ -9,9 +9,21 @@ UNIT_BIN  := $(BUILD_DIR)/test_unit
 TINY_R1M  := $(BUILD_DIR)/tiny_test.r1m
 COMMON_CFLAGS := -O2 -Wall -Wextra -Werror -Iinclude
 
-.PHONY: all unit test-unit module tools guest-mods test-nested bench-nested clean
+LLVM ?= 1
+KBUILD_ARGS := LLVM=$(LLVM)
 
-all: unit
+.PHONY: all unit test-unit module guest-mods test-nested bench-nested clean
+
+all: unit module guest-mods
+
+module:
+	$(MAKE) -C $(KDIR) M=$(CURDIR)/kernel $(KBUILD_ARGS) modules
+
+guest-mods:
+	$(MAKE) -C $(KDIR) M=$(CURDIR)/tests/guest_mods $(KBUILD_ARGS) modules
+
+test-nested: module guest-mods
+	$(PYTHON) tests/scripts/run_nested_tests.py --suite m2 --smp 8 --mem 6
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
@@ -34,3 +46,5 @@ test-unit: unit
 
 clean:
 	rm -rf $(BUILD_DIR)
+	$(MAKE) -C $(KDIR) M=$(CURDIR)/kernel $(KBUILD_ARGS) clean || true
+	$(MAKE) -C $(KDIR) M=$(CURDIR)/tests/guest_mods $(KBUILD_ARGS) clean || true

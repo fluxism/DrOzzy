@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-2.0-only
+obj-m := ring1_test_fault.o
+ccflags-y := -I$(src)/../../include -Wall -Wno-unused-parameter
