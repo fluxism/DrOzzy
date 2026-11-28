@@ -82,10 +82,13 @@ journalctl -u ring1-surgeon.service -f
 
 ## 5. KVM / QEMU Coexistence (`pause-for-kvm` / `resume`)
 
+Linux 6.12+ (including CachyOS 7.3+) enables `kvm.enable_virt_at_load=Y` by default, which causes idle `kvm_amd` to hold `EFER.SVME=1` at boot. This package installs `/usr/lib/modprobe.d/ring1-surgeon.conf` with `options kvm enable_virt_at_load=0` (and `ring1-surgeon.service` automatically unloads idle `kvm_amd` if active before reboot).
+
 Because AMD SVM allows one active hypervisor per logical CPU at a time, pause Ring `-1` transparently before starting KVM/QEMU VMs and resume afterward — no reboot required:
 
 ```bash
 sudo surgeonctl pause-for-kvm
+sudo modprobe kvm_amd   # only needed if kvm_amd was unloaded prior to reboot
 # ... run QEMU / libvirt / virt-manager normally ...
 sudo surgeonctl resume
 ```

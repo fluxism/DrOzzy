@@ -6,7 +6,10 @@ ConditionPathExists=/etc/ring1-surgeon.conf
 
 [Service]
 Type=simple
-ExecStartPre=-/usr/bin/modprobe ring1_surgeon
+# If idle kvm_amd is holding EFER.SVME=1 (Linux 6.12+ enable_virt_at_load=Y before reboot),
+# release it safely (does nothing if a VM is actively using /dev/kvm).
+ExecStartPre=/usr/bin/sh -c 'if [ "$(cat /sys/module/kvm/parameters/enable_virt_at_load 2>/dev/null)" = "Y" ]; then /usr/bin/modprobe -r kvm_amd 2>/dev/null || true; fi'
+ExecStartPre=/usr/bin/modprobe ring1_surgeon
 ExecStart=/usr/bin/surgeond --config /etc/ring1-surgeon.conf
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
