@@ -9,6 +9,7 @@
 
 #if defined(__KERNEL__) || !__STDC_HOSTED__
 #define _MM_MALLOC_H_INCLUDED
+#define __MM_MALLOC_H
 #endif
 #include <immintrin.h>
 
@@ -564,8 +565,9 @@ static u64 compute_arena_bytes(const r1m_header_t *h)
 	floats += (u64)h->dim * 4ULL + kv_dim * 2ULL + (u64)h->ffn_dim * 2ULL;
 	floats += (u64)h->n_heads * R1M_MAX_SEQ + (u64)h->vocab_size;
 	floats += (u64)R1_PREFILL_B * ((u64)h->dim * 4ULL + kv_dim * 2ULL + (u64)h->ffn_dim * 2ULL);
+	floats += (u64)R1M_MAX_SEQ; /* prompt_ids scratch (u32[R1M_MAX_SEQ]) */
 
-	/* Add generous 64-byte alignment slack across 22 sub-buffers + page align */
+	/* Add generous 64-byte alignment slack across 23 sub-buffers + page align */
 	return ((floats * sizeof(float)) + 4096ULL + 4095ULL) & ~4095ULL;
 }
 
@@ -752,6 +754,9 @@ bool r1_llm_init(r1_llm_state_t *st, const void *model_base, u64 model_bytes,
 	ALLOC_F32(st->bv,       (size_t)R1_PREFILL_B * kv_dim);
 	ALLOC_F32(st->bhb,      (size_t)R1_PREFILL_B * h->ffn_dim);
 	ALLOC_F32(st->bhb2,     (size_t)R1_PREFILL_B * h->ffn_dim);
+	ptr = (u8 *)(((uintptr_t)ptr + 63ULL) & ~63ULL);
+	st->prompt_ids = (u32 *)ptr;
+	ptr += (size_t)R1M_MAX_SEQ * sizeof(u32);
 #undef ALLOC_F32
 
 	if ((u64)(ptr - (u8 *)arena) > arena_bytes)
@@ -1055,15 +1060,16 @@ int r1_llm_generate(r1_llm_state_t *st, const char *system_msg, const char *user
 		    int *prompt_toks_out, int *gen_toks_out,
 		    r1_token_cb_t cb, void *cb_ctx)
 {
-	u32 prompt_ids[R1M_MAX_SEQ];
+	u32 *prompt_ids;
 	const r1m_header_t *h;
 	int n_prompt, dim, ffn_dim, n_heads, n_kv, hd, kv_dim, kv_mul, half;
 	float inv_sqrt_hd;
 	int p0, out_pos = 0, gen_cnt = 0, cur_pos, step;
 	u32 vocab;
 
-	if (!st || !st->ready || !out_text || max_out_bytes <= 1)
+	if (!st || !st->ready || !st->prompt_ids || !out_text || max_out_bytes <= 1)
 		return -1;
+	prompt_ids = st->prompt_ids;
 	if (max_new_tokens <= 0 || max_new_tokens > 128)
 		max_new_tokens = 64;
 

@@ -127,6 +127,46 @@ static void run_npf_isolation_test(void)
 	pr_info("ring1_test: %s", g_last_out);
 }
 
+static void run_llm_npf_check(void)
+{
+	u64 rax = R1_HC_GET_CANARY_GPA, rbx = 1ULL, rcx = 0, rdx = 0;
+	u64 model_gpa, worker_jobs, npf_before, inf_cnt;
+	u64 npf_after = 0, wj2 = 1ULL, d2 = 0;
+	int wrc;
+
+	asm volatile("vmmcall"
+		     : "+a"(rax), "+b"(rbx), "+c"(rcx), "+d"(rdx)
+		     :
+		     : "memory");
+	model_gpa = rax;
+	worker_jobs = rbx;
+	npf_before = rcx;
+	inf_cnt = rdx;
+
+	if (model_gpa == 0) {
+		snprintf(g_last_out, sizeof(g_last_out), "LLM_CHECK status=FAIL reason=no_model\n");
+		return;
+	}
+
+	wrc = try_write_u64_extable(phys_to_virt(model_gpa), 0x1122334455667788ULL);
+
+	rax = R1_HC_GET_CANARY_GPA;
+	asm volatile("vmmcall"
+		     : "+a"(rax), "+b"(wj2), "+c"(npf_after), "+d"(d2)
+		     :
+		     : "memory");
+
+	snprintf(g_last_out, sizeof(g_last_out),
+		 "LLM_CHECK status=%s write_rc=%d npf_delta=%llu worker_jobs=%llu inferences=%llu model_gpa=0x%llx\n",
+		 (wrc == -EFAULT && npf_after > npf_before) ? "PASS" : "FAIL",
+		 wrc,
+		 (unsigned long long)(npf_after - npf_before),
+		 (unsigned long long)worker_jobs,
+		 (unsigned long long)inf_cnt,
+		 (unsigned long long)model_gpa);
+	pr_info("ring1_test: %s", g_last_out);
+}
+
 /* --- Fault Target 1: Ring 0 NULL Store (#PF) --- */
 static noinline int target_pf_store(void)
 {
@@ -352,6 +392,8 @@ static ssize_t r1_test_write(struct file *file, const char __user *ubuf,
 		pr_info("ring1_test: %s", g_last_out);
 	} else if (strncmp(cmd, "npf_test", 8) == 0) {
 		run_npf_isolation_test();
+	} else if (strncmp(cmd, "llm_npf_check", 13) == 0) {
+		run_llm_npf_check();
 	} else if (strncmp(cmd, "pf_store", 8) == 0) {
 		int rc = target_pf_store();
 		snprintf(g_last_out, sizeof(g_last_out), "PF_STORE status=%s rc=%d\n",

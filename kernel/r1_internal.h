@@ -224,10 +224,19 @@ struct r1_global {
 	/* Optional Tier 1 .r1m LLM (NPT-isolated vmalloc pages) */
 	void           *llm_model_va;
 	u64             llm_model_bytes;
+	u64             llm_model_sample_gpa;
 	void           *llm_arena_va;
 	u64             llm_arena_bytes;
+	atomic64_t      llm_inferences;
+	atomic64_t      llm_worker_jobs;
 	char            llm_path[128];
 	r1_llm_state_t  llm;
+};
+
+struct r1_fpu_saved {
+	u64 cr0;
+	u64 cr4;
+	u64 xcr0;
 };
 
 /* Ring 0 accessible control shadow state (Present=1 in NPT).
@@ -313,10 +322,14 @@ u32  r1_surgeon_read_patches(struct r1_global *g,
 void r1_surgeon_set_policy(struct r1_global *g, const struct r1_policy_uapi *in);
 void r1_surgeon_get_policy(struct r1_global *g, struct r1_policy_uapi *out);
 
-/* Tier 1 LLM worker hook (implemented in M4, stubbed in M3) */
+/* Tier 1 LLM engine & Zen 5 XSAVE isolation (kernel/r1_llm_linux.c) */
+void r1_host_fpu_enter(struct r1_cpu *c, struct r1_fpu_saved *s);
+void r1_host_fpu_exit(struct r1_cpu *c, const struct r1_fpu_saved *s);
 void r1_llm_worker_exec(struct r1_global *g, struct r1_cpu *c,
 			r1_parallel_fn_t fn, int tid, int nthreads, void *ctx);
 bool r1_llm_try_triage(struct r1_global *g, struct r1_cpu *c,
 		       const r1_fault_info_t *info, r1_verdict_t *out);
+int  r1_llm_load_file(const char *path);
+void r1_llm_unload_model(bool revirtualize);
 
 #endif /* R1_INTERNAL_H */

@@ -519,9 +519,17 @@ static notrace int handle_vmmcall(struct r1_global *g, struct r1_cpu *c)
 			inject_exception(v, 13, true, 0);
 			return 0;
 		}
-		v->save.rax = g->canary_gpa;
-		c->regs.rbx = *(const volatile u64 *)g->canary_page;
-		c->regs.rcx = (u64)atomic64_read(&g->npf_violations);
+		/* If RBX==1, return loaded .r1m model sample GPA + worker job count for M4 test! */
+		if (c->regs.rbx == 1ULL) {
+			v->save.rax = g->llm_model_sample_gpa;
+			c->regs.rbx = (u64)atomic64_read(&g->llm_worker_jobs);
+			c->regs.rcx = (u64)atomic64_read(&g->npf_violations);
+			c->regs.rdx = (u64)atomic64_read(&g->llm_inferences);
+		} else {
+			v->save.rax = g->canary_gpa;
+			c->regs.rbx = *(const volatile u64 *)g->canary_page;
+			c->regs.rcx = (u64)atomic64_read(&g->npf_violations);
+		}
 		advance_rip(v, 3);
 		return 0;
 	}

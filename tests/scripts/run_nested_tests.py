@@ -358,6 +358,82 @@ poweroff -f
 """
 
 
+M4_LLM_INIT = r"""#!/bin/sh
+export PATH=/bin:/sbin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+echo 7 > /proc/sys/kernel/printk
+
+FAIL=0
+check() {
+    name="$1"
+    cond="$2"
+    if eval "$cond"; then
+        echo "[PASS] $name"
+    else
+        echo "[FAIL] $name"
+        FAIL=$((FAIL + 1))
+    fi
+}
+
+echo "=== M4 TIER 1 .r1m LLM + NPT ISOLATION + ON-DEMAND SMP + ZEN 5 AVX-512 XSAVE SUITE ==="
+insmod /lib/modules/ring1_surgeon.ko start_mode=1
+check "insmod ring1_surgeon.ko start_mode=1" "[ $? -eq 0 ]"
+insmod /lib/modules/ring1_test_fault.ko
+check "insmod ring1_test_fault.ko" "[ $? -eq 0 ]"
+
+# 1. Dynamically load .r1m model into NPT-isolated RAM
+surgeonctl model load /var/lib/ring1-surgeon/tiny_test.r1m
+check "surgeonctl model load tiny_test.r1m succeeds" "[ $? -eq 0 ]"
+ST=$(surgeonctl status --json); echo "$ST"
+check "status reports llm_ready=1" "echo '$ST' | grep -q '\"llm_ready\":1'"
+
+# 2. Start 6 userspace AVX-512 (ZMM0/ZMM1) stress threads across CPUs to prove Zen 5 XSAVE/XRSTOR isolation!
+/bin/avx_check 6 /tmp/avx_check.res &
+AVX_PID=$!
+sleep 1
+
+# 3. Trigger live Ring 0 #UD -> handled by Tier 1 .r1m LLM across ALL 8 quiesced SMP cores!
+echo ud > /proc/ring1_test
+R=$(cat /proc/ring1_test); echo "$R"
+check "Tier 1 .r1m LLM healed live Ring 0 #UD trap" "echo '$R' | grep -q 'UD_TEST status=PASS'"
+
+# Stop AVX-512 checker and verify ZERO ZMM register corruptions across Ring -1 AVX2 inference!
+kill -TERM $AVX_PID 2>/dev/null || true
+wait $AVX_PID 2>/dev/null || true
+AVX_RES=$(cat /tmp/avx_check.res 2>/dev/null || echo "AVX_CHECK status=FAIL")
+echo "$AVX_RES"
+check "Zen 5 AVX-512 ZMM registers 100% preserved across Ring -1 LLM SMP matmul" "echo '$AVX_RES' | grep -q 'AVX_CHECK status=PASS width=512 corruptions=0'"
+
+# 4. Verify event log shows tier=TIER1_LLM AND verify NPT isolation + parallel SMP workers ran!
+EV=$(surgeonctl events); echo "$EV"
+check "event ring recorded tier=TIER1_LLM action=PATCH_BYTES" "echo '$EV' | grep -q 'action=PATCH_BYTES tier=TIER1_LLM'"
+
+echo llm_npf_check > /proc/ring1_test
+LLM_CHK=$(cat /proc/ring1_test); echo "$LLM_CHK"
+check "NPT blocks Ring 0 writes to loaded .r1m model page (#NPF)" "echo '$LLM_CHK' | grep -q 'LLM_CHECK status=PASS'"
+check "on-demand SMP AP workers executed parallel matmul jobs (>0)" "! echo '$LLM_CHK' | grep -q 'worker_jobs=0'"
+check "Tier 1 LLM inference counter incremented (>=1)" "! echo '$LLM_CHK' | grep -q 'inferences=0'"
+
+# 5. Unload .r1m model and verify graceful fallback to Tier 0!
+surgeonctl model unload
+check "surgeonctl model unload succeeds" "[ $? -eq 0 ]"
+ST2=$(surgeonctl status --json)
+check "status reports llm_ready=0 after unload" "echo '$ST2' | grep -q '\"llm_ready\":0'"
+
+echo de > /proc/ring1_test
+R2=$(cat /proc/ring1_test); echo "$R2"
+check "graceful fallback to Tier 0 heals #DE after model unload" "echo '$R2' | grep -q 'DE_TEST status=PASS'"
+
+rmmod ring1_test_fault
+rmmod ring1_surgeon
+check "clean rmmod after Tier 1 LLM suite" "[ $? -eq 0 ]"
+echo "=== M4_SUMMARY FAIL=$FAIL ==="
+poweroff -f
+"""
+
+
 def run_one_vm(label: str, init_script: str, extra_files: dict[str, str],
                smp: int, mem_gb: int, timeout_s: int = 90) -> tuple[int, str]:
     with tempfile.TemporaryDirectory(prefix=f"drozzy_{label}_") as tmp:
@@ -369,7 +445,7 @@ def run_one_vm(label: str, init_script: str, extra_files: dict[str, str],
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--suite", default="all", choices=["m2", "m3", "all"])
+    ap.add_argument("--suite", default="all", choices=["m2", "m3", "m4", "all"])
     ap.add_argument("--smp", type=int, default=8)
     ap.add_argument("--mem", type=int, default=6)
     args = ap.parse_args()
@@ -377,6 +453,8 @@ def main():
     hv_ko = os.path.join(ROOT, "kernel", "ring1_surgeon.ko")
     test_ko = os.path.join(ROOT, "tests", "guest_mods", "ring1_test_fault.ko")
     ctl_bin = os.path.join(ROOT, "build", "surgeonctl")
+    avx_bin = os.path.join(ROOT, "build", "avx_check")
+    tiny_r1m = os.path.join(ROOT, "build", "tiny_test.r1m")
     for p in [hv_ko, test_ko, ctl_bin]:
         if not os.path.exists(p):
             print(f"[ERROR] Missing built artifact: {p}", file=sys.stderr)
@@ -427,6 +505,17 @@ def main():
             else:
                 print(f"[FAIL] M3-HAZARD {label}: expected '{must_have}' and no '{must_not}'", file=sys.stderr)
                 overall_fail += 1
+
+    if args.suite in ("m4", "all"):
+        print("\n>>> RUNNING SUITE: M4 (Tier 1 .r1m LLM + NPT Isolation + On-Demand SMP + Zen 5 AVX-512 XSAVE)")
+        m4_files = dict(common_files)
+        m4_files["/bin/avx_check"] = avx_bin
+        m4_files["/var/lib/ring1-surgeon/tiny_test.r1m"] = tiny_r1m
+        rc, out = run_one_vm("m4_llm", M4_LLM_INIT, m4_files, args.smp, args.mem, timeout_s=120)
+        print(out)
+        if "=== M4_SUMMARY FAIL=0 ===" not in out:
+            print(f"[HARNESS] M4 FAILED (rc={rc})", file=sys.stderr)
+            overall_fail += 1
 
     if overall_fail != 0:
         print(f"\n[HARNESS] SUITE FAILED (failures={overall_fail})", file=sys.stderr)

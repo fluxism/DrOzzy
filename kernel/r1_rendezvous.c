@@ -54,18 +54,26 @@ static notrace void send_nmi_to_apic(struct r1_global *g, u32 apic_id)
 	}
 }
 
-/* Called by non-leader CPUs upon VMEXIT_NMI or from the surgeon lock spin loop */
+/* Called by non-leader CPUs upon NMI -> VMMCALL(R1_HC_RZV_JOIN) or lock spin loop */
 notrace void r1_rendezvous_worker_join(struct r1_global *g, struct r1_cpu *c)
 {
 	struct r1_rendezvous *rzv = &g->rzv;
 	u64 epoch = READ_ONCE(rzv->epoch);
 	int my_llm_gen = atomic_read(&rzv->llm_gen);
 	int my_tid;
+	bool fpu_saved_ok = false;
+	struct r1_fpu_saved fpu_s;
 
 	if (c->nmi_serviced_epoch >= epoch)
 		return;
 	c->nmi_serviced_epoch = epoch;
 	atomic_set(&g_r0_ctl.rzv_nmi_pending[c->cpu_id], 0);
+
+	/* Save full Zen 5 XCR0/AVX-512 state ONCE per LLM rendezvous (not per matmul!) */
+	if (atomic_read(&rzv->mode) == R1_RZV_MODE_LLM) {
+		r1_host_fpu_enter(c, &fpu_s);
+		fpu_saved_ok = true;
+	}
 
 	my_tid = atomic_inc_return(&rzv->arrived);
 
@@ -78,14 +86,15 @@ notrace void r1_rendezvous_worker_join(struct r1_global *g, struct r1_cpu *c)
 			void *ctx = READ_ONCE(rzv->llm_ctx);
 			int nthreads = atomic_read(&rzv->llm_workers);
 			my_llm_gen = cur_gen;
-			if (fn && my_tid > 0 && my_tid < nthreads) {
-				/* Worker executes its slice (XSAVE/XRSTOR wrapped in M4!) */
+			if (fn && fpu_saved_ok && my_tid > 0 && my_tid < nthreads)
 				r1_llm_worker_exec(g, c, fn, my_tid, nthreads, ctx);
-			}
 			atomic_inc(&rzv->llm_done);
 		}
 		cpu_relax();
 	}
+
+	if (fpu_saved_ok)
+		r1_host_fpu_exit(c, &fpu_s);
 
 	/* Serialize instruction fetch pipeline and flush guest ASID TLB before VMRUN */
 	r1_serialize_cpu();

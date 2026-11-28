@@ -336,6 +336,19 @@ static long r1_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		kvfree(pol);
 		break;
 	}
+	case R1_IOC_LOAD_MODEL: {
+		struct r1_model_req req;
+		if (copy_from_user(&req, (void __user *)arg, sizeof(req))) {
+			rc = -EFAULT;
+			break;
+		}
+		req.path[sizeof(req.path) - 1] = '\0';
+		rc = r1_llm_load_file(req.path);
+		break;
+	}
+	case R1_IOC_UNLOAD_MODEL:
+		r1_llm_unload_model(true);
+		break;
 	default:
 		rc = -ENOTTY;
 		break;
@@ -539,6 +552,7 @@ static void __exit ring1_surgeon_exit(void)
 	misc_deregister(&g_r1_misc);
 
 	if (g_r1) {
+		r1_llm_unload_model(false);
 		r1_npt_linux_destroy(g_r1);
 		r1_fault_hook_exit();
 		r1_svm_free_cpus(g_r1);

@@ -85,6 +85,7 @@ typedef struct {
 	float *att;
 	float *logits;
 	float *bx, *bxb, *bxb2, *bq, *bk, *bv, *bhb, *bhb2;
+	u32   *prompt_ids;
 
 	r1_parallel_dispatch_t dispatch;
 	bool ready;
