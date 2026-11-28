@@ -1,0 +1,8 @@
+GNU GENERAL PUBLIC LICENSE
+Version 2, June 1991
+
+This project ("DrOzzy — Ring -1 AMD SVM Kernel Surgeon") is licensed under the
+GNU General Public License v2.0 (GPL-2.0-only) for full compatibility with the
+Linux kernel module interface (`MODULE_LICENSE("GPL")`).
+
+Portions derived from https://github.com/alesha-pro/llm.asm (04-ring1-kernel-surgeon).

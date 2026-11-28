@@ -1,0 +1,39 @@
+# Build outputs
+build/
+*.o
+*.ko
+*.mod
+*.mod.c
+*.mod.o
+*.cmd
+.*.cmd
+*.order
+*.symvers
+.tmp_versions/
+Module.markers
+modules.order
+
+# Test / VM artifacts
+tests/artifacts/
+*.cpio
+*.cpio.gz
+*.cpio.zst
+*.img
+*.qcow2
+*.iso
+*.r1m
+*.gguf
+*.log
+
+# Packaging artifacts
+packaging/arch/pkg/
+packaging/arch/src/
+packaging/arch/*.pkg.tar.*
+
+# Editor / Python
+__pycache__/
+*.pyc
+.vscode/
+.idea/
+*.swp
+*~
