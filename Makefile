@@ -9,7 +9,9 @@ KBUILD_ARGS := LLVM=$(LLVM)
 BUILD_DIR := build
 UNIT_BIN  := $(BUILD_DIR)/test_unit
 CTL_BIN   := $(BUILD_DIR)/surgeonctl
+DAEMON_BIN := $(BUILD_DIR)/surgeond
 AVX_BIN   := $(BUILD_DIR)/avx_check
+BENCH_BIN := $(BUILD_DIR)/r1_bench
 TINY_R1M  := $(BUILD_DIR)/tiny_test.r1m
 COMMON_CFLAGS := -O2 -Wall -Wextra -Werror -Iinclude
 
@@ -36,13 +38,19 @@ unit: $(UNIT_BIN) $(TINY_R1M)
 test-unit: unit
 	./$(UNIT_BIN) $(TINY_R1M)
 
-tools: $(CTL_BIN) $(AVX_BIN)
+tools: $(CTL_BIN) $(DAEMON_BIN) $(AVX_BIN) $(BENCH_BIN)
 
 $(CTL_BIN): tools/surgeonctl.c include/r1_uapi.h | $(BUILD_DIR)
 	$(CC) $(COMMON_CFLAGS) $< -o $@
 
+$(DAEMON_BIN): tools/surgeond.c include/r1_uapi.h | $(BUILD_DIR)
+	$(CC) $(COMMON_CFLAGS) $< -o $@
+
 $(AVX_BIN): tests/guest_bench/avx_check.c | $(BUILD_DIR)
 	$(CC) $(COMMON_CFLAGS) -mavx512f -pthread $< -o $@
+
+$(BENCH_BIN): tests/guest_bench/r1_bench.c include/r1_uapi.h | $(BUILD_DIR)
+	$(CC) $(COMMON_CFLAGS) -pthread $< -o $@
 
 module:
 	$(MAKE) -C $(KDIR) M=$(CURDIR)/kernel $(KBUILD_ARGS) modules
@@ -52,6 +60,9 @@ guest-mods:
 
 test-nested: unit module guest-mods tools
 	$(PYTHON) tests/scripts/run_nested_tests.py --suite all --smp 8 --mem 6
+
+bench-nested: module tools
+	$(PYTHON) tests/scripts/run_nested_benchmarks.py --smp 8 --mem 6 --write-doc
 
 clean:
 	rm -rf $(BUILD_DIR)

@@ -181,17 +181,12 @@ int r1_npt_isolate_priv_pages(struct r1_global *g)
 			return -ENOMEM;
 	}
 
-	/* 2. Per-CPU Ring -1 private pages */
+	/* 2. Per-CPU Ring -1 private contiguous 64 KiB slabs (minimizes 2 MiB NPT splits) */
 	for (i = 0; i < g->nr_cpus; i++) {
 		struct r1_cpu *c = g->cpus[i];
 		if (!c)
 			continue;
-		if (isolate_phys_pages(g, virt_to_phys(c), PAGE_SIZE) ||
-		    isolate_phys_pages(g, c->guest_vmcb_pa, PAGE_SIZE) ||
-		    isolate_phys_pages(g, c->host_vmcb_pa, PAGE_SIZE) ||
-		    isolate_phys_pages(g, c->hsave_pa, PAGE_SIZE) ||
-		    isolate_phys_pages(g, virt_to_phys(c->host_stack), R1_HOST_STACK_SIZE) ||
-		    isolate_phys_pages(g, virt_to_phys(c->xsave_area), PAGE_ALIGN(c->xsave_size)))
+		if (isolate_phys_pages(g, virt_to_phys(c), R1_CPU_SLAB_SIZE))
 			return -ENOMEM;
 	}
 

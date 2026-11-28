@@ -91,7 +91,7 @@ static int cmd_status(int fd, bool json)
 		       "\"vmexit_ud\":%llu,\"vmexit_nmi\":%llu,\"vmexit_npf\":%llu,"
 		       "\"faults_intercepted\":%llu,\"faults_healed\":%llu,\"faults_audited\":%llu,"
 		       "\"faults_passed\":%llu,\"faults_halted\":%llu,\"npf_violations\":%llu,"
-		       "\"active_patches\":%llu,\"total_rollbacks\":%llu,\"llm_ready\":%u}\n",
+		       "\"active_patches\":%llu,\"total_rollbacks\":%llu,\"llm_ready\":%u,\"fb_hud_enabled\":%u}\n",
 		       st.active, mode_str(st.mode), st.online_cpus, st.virtualized_cpus,
 		       (unsigned long long)st.npt_mapped_bytes, (unsigned long long)st.npt_isolated_pages,
 		       (unsigned long long)st.total_vmexits, (unsigned long long)st.vmexit_cpuid,
@@ -103,7 +103,7 @@ static int cmd_status(int fd, bool json)
 		       (unsigned long long)st.faults_audited, (unsigned long long)st.faults_passed,
 		       (unsigned long long)st.faults_halted, (unsigned long long)st.npf_violations,
 		       (unsigned long long)st.active_patches, (unsigned long long)st.total_rollbacks,
-		       st.llm_ready);
+		       st.llm_ready, st.fb_hud_enabled);
 	} else {
 		printf("DrOzzy Ring -1 AMD SVM Kernel Surgeon\n");
 		printf("  State            : %s\n", st.active ? "ACTIVE (Ring -1)" : "PAUSED (KVM-ready)");
@@ -133,6 +133,7 @@ static int cmd_status(int fd, bool json)
 		       (unsigned long long)st.faults_halted, (unsigned long long)st.npf_violations);
 		printf("  Patch Ledger     : active=%llu rollbacks=%llu\n",
 		       (unsigned long long)st.active_patches, (unsigned long long)st.total_rollbacks);
+		printf("  Framebuffer HUD  : %s\n", st.fb_hud_enabled ? "active (efifb/simpledrm)" : "disabled (DRM-safe / headless)");
 		printf("  Tier 1 LLM       : %s", st.llm_ready ? "READY" : "none (Tier 0 active)");
 		if (st.llm_ready)
 			printf(" (dim=%u layers=%u vocab=%u size=%lluB path=%s)",

@@ -6,6 +6,7 @@
 
 #define R1_MSR_EFER         0xC0000080U
 #define R1_MSR_PAT          0x00000277U
+#define R1_MSR_SPEC_CTRL    0x00000048U
 #define R1_MSR_APIC_BASE    0x0000001BU
 #define R1_MSR_X2APIC_ICR   0x00000830U
 #define R1_MSR_VM_CR        0xC0010114U
@@ -187,7 +188,9 @@ typedef struct __attribute__((packed)) {
 	u64 cr2;                   /* 0x640 */
 	u8  rsvd_648[0x668 - 0x648];
 	u64 g_pat;                 /* 0x668 */
-	u8  rsvd_670[0x1000 - 0x670];
+	u8  rsvd_670[0x6E0 - 0x670];
+	u64 spec_ctrl;             /* 0x6E0 (AMD V_SPEC_CTRL) */
+	u8  rsvd_6e8[0x1000 - 0x6E8];
 } r1_vmcb_save_t;
 
 typedef struct __attribute__((packed, aligned(4096))) {
@@ -214,6 +217,7 @@ R1_STATIC_ASSERT(offsetof(r1_vmcb_t, save.rsp) == 0x5D8, "save.rsp offset");
 R1_STATIC_ASSERT(offsetof(r1_vmcb_t, save.rax) == 0x5F8, "save.rax offset");
 R1_STATIC_ASSERT(offsetof(r1_vmcb_t, save.cr2) == 0x640, "save.cr2 offset");
 R1_STATIC_ASSERT(offsetof(r1_vmcb_t, save.g_pat) == 0x668, "save.g_pat offset");
+R1_STATIC_ASSERT(offsetof(r1_vmcb_t, save.spec_ctrl) == 0x6E0, "save.spec_ctrl offset");
 
 /* Guest general-purpose registers saved/restored around VMRUN */
 typedef struct {

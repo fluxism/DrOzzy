@@ -255,6 +255,7 @@ static notrace void log_fault_event(struct r1_global *g, struct r1_cpu *c,
 	copy_str_safe(ev.module, info->module, sizeof(ev.module));
 	copy_str_safe(ev.diagnosis, v->diagnosis, sizeof(ev.diagnosis));
 	r1_record_event(g, &ev);
+	r1_fb_hud_on_event(g, &ev);
 }
 
 /* ============================================================================
@@ -607,6 +608,8 @@ notrace void r1_surgeon_set_policy(struct r1_global *g, const struct r1_policy_u
 		g->policy.mode = in->mode;
 	g->policy.allowlist_only = in->allowlist_only ? 1U : 0U;
 	g->policy.hard_halt_on_danger = in->hard_halt_on_danger ? 1U : 0U;
+	g->fb_hud_auto = in->fb_hud_auto ? 1U : 0U;
+	r1_fb_hud_refresh_state(g);
 	g->policy.allow_count = min_t(u32, in->allow_count, R1_MAX_SUBSYS_RULES);
 	g->policy.deny_count = min_t(u32, in->deny_count, R1_MAX_SUBSYS_RULES);
 	for (i = 0; i < g->policy.allow_count; i++)
@@ -630,7 +633,7 @@ notrace void r1_surgeon_get_policy(struct r1_global *g, struct r1_policy_uapi *o
 	out->mode = g->policy.mode;
 	out->allowlist_only = g->policy.allowlist_only;
 	out->hard_halt_on_danger = g->policy.hard_halt_on_danger;
-	out->fb_hud_auto = g->fb_hud_enabled;
+	out->fb_hud_auto = g->fb_hud_auto;
 	out->allow_count = min_t(u32, g->policy.allow_count, R1_MAX_SUBSYS_RULES);
 	out->deny_count = min_t(u32, g->policy.deny_count, R1_MAX_SUBSYS_RULES);
 	for (i = 0; i < out->allow_count; i++)

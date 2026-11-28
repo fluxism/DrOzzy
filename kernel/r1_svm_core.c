@@ -219,49 +219,47 @@ int r1_svm_alloc_cpus(struct r1_global *g)
 	g->canary_magic = 0xD0022A11C0DEC0DEULL;
 	*(u64 *)g->canary_page = g->canary_magic;
 
-	/* Allocate per-CPU isolated resources indexed by logical CPU ID (0..nr_cpu_ids-1) */
+	/* Allocate ONE contiguous 64 KiB (order=4) NUMA-local slab per CPU so Ring -1 private
+	 * structures stay packed and minimize 2 MiB NPT huge-page fragmentation! */
+	if (xsave_max > 4U * PAGE_SIZE)
+		xsave_max = 4U * PAGE_SIZE;
+
 	for_each_possible_cpu(cpu) {
 		struct r1_cpu *c;
-		struct page *p_gvmcb, *p_hvmcb, *p_hsave, *p_stk, *p_xs, *p_cpu;
-		unsigned int xs_order = get_order(xsave_max);
+		struct page *p_slab;
+		u8 *base;
+		u64 base_pa;
 
 		if (cpu >= g->nr_cpus)
 			break;
 
-		p_cpu = alloc_pages_node(cpu_to_node(cpu), GFP_KERNEL | __GFP_ZERO, 0);
-		p_gvmcb = alloc_pages_node(cpu_to_node(cpu), GFP_KERNEL | __GFP_ZERO, 0);
-		p_hvmcb = alloc_pages_node(cpu_to_node(cpu), GFP_KERNEL | __GFP_ZERO, 0);
-		p_hsave = alloc_pages_node(cpu_to_node(cpu), GFP_KERNEL | __GFP_ZERO, 0);
-		p_stk = alloc_pages_node(cpu_to_node(cpu), GFP_KERNEL | __GFP_ZERO, R1_HOST_STACK_ORDER);
-		p_xs = alloc_pages_node(cpu_to_node(cpu), GFP_KERNEL | __GFP_ZERO, xs_order);
-		if (!p_cpu || !p_gvmcb || !p_hvmcb || !p_hsave || !p_stk || !p_xs) {
-			if (p_cpu) __free_pages(p_cpu, 0);
-			if (p_gvmcb) __free_pages(p_gvmcb, 0);
-			if (p_hvmcb) __free_pages(p_hvmcb, 0);
-			if (p_hsave) __free_pages(p_hsave, 0);
-			if (p_stk) __free_pages(p_stk, R1_HOST_STACK_ORDER);
-			if (p_xs) __free_pages(p_xs, xs_order);
+		p_slab = alloc_pages_node(cpu_to_node(cpu), GFP_KERNEL | __GFP_ZERO, R1_CPU_SLAB_ORDER);
+		if (!p_slab)
 			return -ENOMEM;
-		}
 
-		c = (struct r1_cpu *)page_address(p_cpu);
+		base = (u8 *)page_address(p_slab);
+		base_pa = page_to_phys(p_slab);
+
+		c = (struct r1_cpu *)base;
 		c->cpu_id = cpu;
 		c->apic_id = cpu_data(cpu).topo.apicid;
-		c->guest_vmcb = (r1_vmcb_t *)page_address(p_gvmcb);
-		c->guest_vmcb_pa = page_to_phys(p_gvmcb);
-		c->host_vmcb = (r1_vmcb_t *)page_address(p_hvmcb);
-		c->host_vmcb_pa = page_to_phys(p_hvmcb);
-		c->hsave = page_address(p_hsave);
-		c->hsave_pa = page_to_phys(p_hsave);
-		c->host_stack = page_address(p_stk);
+		c->guest_vmcb = (r1_vmcb_t *)(base + 1U * PAGE_SIZE);
+		c->guest_vmcb_pa = base_pa + 1U * PAGE_SIZE;
+		c->host_vmcb = (r1_vmcb_t *)(base + 2U * PAGE_SIZE);
+		c->host_vmcb_pa = base_pa + 2U * PAGE_SIZE;
+		c->hsave = base + 3U * PAGE_SIZE;
+		c->hsave_pa = base_pa + 3U * PAGE_SIZE;
+		c->host_stack = base + 4U * PAGE_SIZE;
 		c->host_stack_top = (u64)c->host_stack + R1_HOST_STACK_SIZE;
 		c->host_cr3 = g->host_cr3;
-		c->xsave_area = page_address(p_xs);
+		c->xsave_area = base + 12U * PAGE_SIZE;
 		c->xsave_size = xsave_max;
 		c->preempt_cnt_gva = (u64)&per_cpu(__preempt_count, cpu);
 		c->fault_pkt = kzalloc_node(sizeof(*c->fault_pkt), GFP_KERNEL, cpu_to_node(cpu));
-		if (!c->fault_pkt)
+		if (!c->fault_pkt) {
+			__free_pages(p_slab, R1_CPU_SLAB_ORDER);
 			return -ENOMEM;
+		}
 
 		g_r0_ctl.fault_pkts[cpu] = c->fault_pkt;
 		g->cpus[cpu] = c;
@@ -279,17 +277,7 @@ void r1_svm_free_cpus(struct r1_global *g)
 		if (!c)
 			continue;
 		kfree(c->fault_pkt);
-		if (c->xsave_area)
-			free_pages((unsigned long)c->xsave_area, get_order(c->xsave_size));
-		if (c->host_stack)
-			free_pages((unsigned long)c->host_stack, R1_HOST_STACK_ORDER);
-		if (c->hsave)
-			free_page((unsigned long)c->hsave);
-		if (c->host_vmcb)
-			free_page((unsigned long)c->host_vmcb);
-		if (c->guest_vmcb)
-			free_page((unsigned long)c->guest_vmcb);
-		free_page((unsigned long)c);
+		free_pages((unsigned long)c, R1_CPU_SLAB_ORDER);
 		g_r0_ctl.fault_pkts[i] = NULL;
 		g->cpus[i] = NULL;
 	}
@@ -401,10 +389,11 @@ static void setup_guest_vmcb(struct r1_global *g, struct r1_cpu *c)
 	v->save.dr6   = dr6;
 	v->save.dr7   = dr7;
 	v->save.g_pat = pat;
+	if (g->svm_features & R1_FEAT_V_SPEC_CTRL)
+		v->save.spec_ctrl = r1_rdmsr_raw(R1_MSR_SPEC_CTRL);
 
 	/* Control area: minimal intercepts for negligible steady-state overhead.
-	 * Note: INTERCEPT_NMI is 0 so normal perf/watchdog NMIs incur 0 VMEXITs;
-	 * Ring -1 SMP rendezvous NMIs enter via NMI_FLAG_FIRST -> VMMCALL(R1_HC_RZV_JOIN). */
+	 * Enable AMD hardware virtualization accelerators (v_vmsave_vmload, vgif). */
 	v->control.intercept_exceptions = compute_exception_intercepts(g);
 	v->control.intercept_misc1 = R1_INTERCEPT_CPUID | R1_INTERCEPT_MSR_PROT |
 				     R1_INTERCEPT_SHUTDOWN;
@@ -412,6 +401,10 @@ static void setup_guest_vmcb(struct r1_global *g, struct r1_cpu *c)
 				     R1_INTERCEPT_VMLOAD | R1_INTERCEPT_VMSAVE |
 				     R1_INTERCEPT_STGI | R1_INTERCEPT_CLGI |
 				     R1_INTERCEPT_SKINIT;
+	if (g->svm_features & R1_FEAT_VGIF)
+		v->control.int_ctl |= R1_V_GIF_ENABLE | R1_V_GIF_MASK;
+	if (g->svm_features & R1_FEAT_V_VMSAVE_VMLOAD)
+		v->control.misc_ctl2 |= R1_MISC2_V_VMLOAD_VMSAVE;
 	v->control.msrpm_base_pa = g->msrpm_pa;
 	v->control.guest_asid = 1;
 	v->control.tlb_control = R1_TLB_CTL_FLUSH_ASID;
@@ -627,6 +620,7 @@ static notrace int handle_vmmcall(struct r1_global *g, struct r1_cpu *c)
 		}
 		if (g->mod_snap && c->regs.rbx) {
 			r1_memcpy(g->mod_snap, (const void *)c->regs.rbx, sizeof(*g->mod_snap));
+			r1_fb_hud_refresh_state(g);
 			/* Also refresh upper-half kernel PGD entries in Host CR3 for newly loaded modules */
 			{
 				const u64 *guest_pgt = (const u64 *)(g->page_offset_base +

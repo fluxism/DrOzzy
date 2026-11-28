@@ -1,0 +1,14 @@
+#!/bin/bash
+
+build() {
+    add_module "ring1_surgeon"
+    add_runscript
+}
+
+help() {
+    cat <<HELPEOF
+Early-boot Ring -1 AMD SVM Kernel Surgeon loader.
+Loads ring1_surgeon.ko in safe 'audit' mode during initramfs unless
+'ring1_surgeon.disable=1' or 'noring1' is passed on the kernel command line.
+HELPEOF
+}

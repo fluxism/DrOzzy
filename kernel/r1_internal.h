@@ -17,6 +17,8 @@
 
 #define R1_HOST_STACK_ORDER  3U /* 32 KiB per-CPU Ring -1 stack */
 #define R1_HOST_STACK_SIZE   (PAGE_SIZE << R1_HOST_STACK_ORDER)
+#define R1_CPU_SLAB_ORDER    4U /* 64 KiB contiguous per-CPU Ring -1 slab (minimizes 2 MiB NPT splits!) */
+#define R1_CPU_SLAB_SIZE     (PAGE_SIZE << R1_CPU_SLAB_ORDER)
 #define R1_MSRPM_ORDER       1U /* 8 KiB MSRPM */
 #define R1_MAX_CPUS_TRACKED  256U
 #define R1_MAX_MOD_SNAPSHOT  256U
@@ -165,6 +167,15 @@ struct r1_global {
 	u32             nr_cpus;
 	u32             active;          /* 1 = virtualized, 0 = paused-for-kvm */
 	u32             fb_hud_enabled;
+	u32             fb_hud_auto;
+	u32             fb_in_panic;
+	void           *fb_va;
+	u64             fb_pa;
+	u64             fb_size;
+	u32             fb_width;
+	u32             fb_height;
+	u32             fb_stride;
+	u32             fb_bpp;
 	u32             svm_rev;
 	u32             nasid;
 	u64             svm_features;    /* R1_FEAT_* */
@@ -300,6 +311,7 @@ void r1_fill_status_uapi(struct r1_status_uapi *st);
 int  r1_fault_hook_init(void);
 void r1_fault_hook_exit(void);
 void r1_sync_modules_to_ring1(void);
+unsigned long r1_kallsyms_lookup(const char *name);
 
 /* Rendezvous (kernel/r1_rendezvous.c) */
 void r1_surgeon_lock_acquire(struct r1_global *g, struct r1_cpu *c);
@@ -331,5 +343,12 @@ bool r1_llm_try_triage(struct r1_global *g, struct r1_cpu *c,
 		       const r1_fault_info_t *info, r1_verdict_t *out);
 int  r1_llm_load_file(const char *path);
 void r1_llm_unload_model(bool revirtualize);
+
+/* Safe optional boot-EFI / panic-only FB HUD (kernel/r1_fb_hud.c) */
+void r1_fb_hud_init(struct r1_global *g);
+void r1_fb_hud_exit(struct r1_global *g);
+bool r1_fb_hud_drm_active(const struct r1_global *g);
+void r1_fb_hud_refresh_state(struct r1_global *g);
+void r1_fb_hud_on_event(struct r1_global *g, const struct r1_event_uapi *ev);
 
 #endif /* R1_INTERNAL_H */

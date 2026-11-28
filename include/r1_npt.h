@@ -9,6 +9,8 @@
 #define R1_PT_U     (1ULL << 2)
 #define R1_PT_PWT   (1ULL << 3)
 #define R1_PT_PCD   (1ULL << 4)
+#define R1_PT_A     (1ULL << 5)
+#define R1_PT_D     (1ULL << 6)
 #define R1_PT_PS    (1ULL << 7)
 #define R1_PT_NX    (1ULL << 63)
 

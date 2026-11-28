@@ -6,8 +6,10 @@
 #include "r1_npt.h"
 #include "r1_svm.h"
 
-#define R1_NPT_RWU     (R1_PT_P | R1_PT_W | R1_PT_U)
-#define R1_NPT_HUGE    (R1_PT_P | R1_PT_W | R1_PT_U | R1_PT_PS)
+/* Pre-set Accessed+Dirty on NPT leaf entries (and Accessed on directories) to avoid initial A/D assists */
+#define R1_NPT_DIR     (R1_PT_P | R1_PT_W | R1_PT_U | R1_PT_A)
+#define R1_NPT_RWU     (R1_PT_P | R1_PT_W | R1_PT_U | R1_PT_A | R1_PT_D)
+#define R1_NPT_HUGE    (R1_PT_P | R1_PT_W | R1_PT_U | R1_PT_A | R1_PT_D | R1_PT_PS)
 
 static u64 *alloc_zero_table(r1_npt_t *npt, u64 *pa_out)
 {
@@ -53,11 +55,11 @@ static int ensure_pdpt_mapped(r1_npt_t *npt, u64 pml4_idx)
 				return -1;
 			for (j = 0; j < 512; j++)
 				pd_va[j] = (base_1g + (j << 21)) | R1_NPT_HUGE;
-			pdpt_va[i] = pd_pa | R1_NPT_RWU;
+			pdpt_va[i] = pd_pa | R1_NPT_DIR;
 		}
 	}
 
-	npt->pml4_va[pml4_idx] = pdpt_pa | R1_NPT_RWU;
+	npt->pml4_va[pml4_idx] = pdpt_pa | R1_NPT_DIR;
 	if (base_512g + R1_PAGE_SIZE_512G > npt->mapped_limit)
 		npt->mapped_limit = base_512g + R1_PAGE_SIZE_512G;
 	return 0;
@@ -140,7 +142,7 @@ static int split_1g_to_2m(r1_npt_t *npt, u64 *pdpte_ptr)
 	for (i = 0; i < 512; i++)
 		pd_va[i] = (base_1g + (i << 21)) | R1_NPT_HUGE;
 
-	*pdpte_ptr = pd_pa | R1_NPT_RWU;
+	*pdpte_ptr = pd_pa | R1_NPT_DIR;
 	return 0;
 }
 
@@ -162,7 +164,7 @@ static int split_2m_to_4k(r1_npt_t *npt, u64 *pde_ptr)
 	for (i = 0; i < 512; i++)
 		pt_va[i] = (base_2m + (i << 12)) | R1_NPT_RWU;
 
-	*pde_ptr = pt_pa | R1_NPT_RWU;
+	*pde_ptr = pt_pa | R1_NPT_DIR;
 	return 0;
 }
 

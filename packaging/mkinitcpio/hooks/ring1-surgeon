@@ -1,0 +1,11 @@
+#!/usr/bin/ash
+
+run_hook() {
+    case " $(cat /proc/cmdline 2>/dev/null) " in
+        *" noring1 "*|*" ring1_surgeon.disable=1 "*)
+            msg ":: ring1-surgeon: bypassed via kernel cmdline"
+            return 0
+            ;;
+    esac
+    modprobe -q ring1_surgeon start_mode=0 || true
+}

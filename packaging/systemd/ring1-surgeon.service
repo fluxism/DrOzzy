@@ -1,0 +1,27 @@
+[Unit]
+Description=DrOzzy Ring -1 AMD SVM Kernel Surgeon Telemetry & Policy Daemon
+Documentation=https://github.com/fluxism/DrOzzy
+After=local-fs.target systemd-modules-load.service
+ConditionPathExists=/etc/ring1-surgeon.conf
+
+[Service]
+Type=simple
+ExecStartPre=-/usr/bin/modprobe ring1_surgeon
+ExecStart=/usr/bin/surgeond --config /etc/ring1-surgeon.conf
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3s
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ring1-surgeon
+
+# Hardening (needs CAP_SYS_ADMIN for /dev/ring1_surgeon ioctls & modprobe)
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadOnlyPaths=/etc/ring1-surgeon.conf /var/lib/ring1-surgeon
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_MODULE
+
+[Install]
+WantedBy=multi-user.target

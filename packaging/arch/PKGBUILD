@@ -1,0 +1,67 @@
+# Maintainer: fluxism <https://github.com/fluxism/DrOzzy>
+pkgname=ring1-surgeon-dkms
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Production full-SMP late-launch AMD SVM Ring -1 Kernel Surgeon hypervisor (DKMS + CLI + daemon)"
+arch=('x86_64')
+url="https://github.com/fluxism/DrOzzy"
+license=('GPL-2.0-only')
+depends=('dkms' 'glibc')
+optdepends=(
+  'libnotify: desktop notifications from surgeond'
+  'clang: required when building against Clang/LTO CachyOS kernels'
+  'lld: required when building against Clang/LTO CachyOS kernels'
+)
+makedepends=('gcc' 'make')
+backup=('etc/ring1-surgeon.conf')
+install='ring1-surgeon.install'
+# When building from a local git checkout: cd packaging/arch && makepkg -si
+# (uses the parent repo tree directly; for AUR tarball builds, add release URL to source=).
+
+_repo_root="${startdir}/../.."
+
+build() {
+  cd "${_repo_root}"
+  make CC=gcc build/surgeonctl build/surgeond
+}
+
+package() {
+  local _dkms_dir="${pkgdir}/usr/src/ring1-surgeon-${pkgver}"
+
+  # 1. DKMS kernel module sources (auto-rebuilds on every CachyOS kernel update)
+  install -dm755 "${_dkms_dir}/kernel" "${_dkms_dir}/common" "${_dkms_dir}/include"
+  install -Dm644 "${_repo_root}/packaging/arch/dkms.conf" "${_dkms_dir}/dkms.conf"
+  cp -a "${_repo_root}/kernel/"r1_*.c "${_repo_root}/kernel/"*.h "${_repo_root}/kernel/"*.S \
+        "${_repo_root}/kernel/Kbuild" "${_dkms_dir}/kernel/"
+  cp -a "${_repo_root}/common/"*.c "${_dkms_dir}/common/"
+  cp -a "${_repo_root}/include/"*.h "${_dkms_dir}/include/"
+
+  # 2. Userspace control plane (surgeonctl + surgeond)
+  install -Dm755 "${_repo_root}/build/surgeonctl" "${pkgdir}/usr/bin/surgeonctl"
+  install -Dm755 "${_repo_root}/build/surgeond"   "${pkgdir}/usr/bin/surgeond"
+
+  # 3. Configuration, modprobe defaults, systemd service, and model directory
+  install -Dm644 "${_repo_root}/packaging/systemd/ring1-surgeon.conf" \
+                 "${pkgdir}/etc/ring1-surgeon.conf"
+  install -Dm644 "${_repo_root}/packaging/systemd/ring1-surgeon-modprobe.conf" \
+                 "${pkgdir}/usr/lib/modprobe.d/ring1-surgeon.conf"
+  install -Dm644 "${_repo_root}/packaging/systemd/ring1-surgeon.service" \
+                 "${pkgdir}/usr/lib/systemd/system/ring1-surgeon.service"
+  install -dm755 "${pkgdir}/var/lib/ring1-surgeon"
+
+  # 4. Optional early-boot mkinitcpio hook (opt-in: add 'ring1-surgeon' to HOOKS)
+  install -Dm644 "${_repo_root}/packaging/mkinitcpio/install/ring1-surgeon" \
+                 "${pkgdir}/usr/lib/initcpio/install/ring1-surgeon"
+  install -Dm644 "${_repo_root}/packaging/mkinitcpio/hooks/ring1-surgeon" \
+                 "${pkgdir}/usr/lib/initcpio/hooks/ring1-surgeon"
+
+  # 5. Documentation & model conversion tools
+  install -Dm644 "${_repo_root}/INSTALL_CACHYOS.md" \
+                 "${pkgdir}/usr/share/doc/${pkgname}/INSTALL_CACHYOS.md"
+  install -Dm644 "${_repo_root}/ARCHITECTURE.md" \
+                 "${pkgdir}/usr/share/doc/${pkgname}/ARCHITECTURE.md"
+  install -Dm755 "${_repo_root}/tools/export_gguf.sh" \
+                 "${pkgdir}/usr/share/ring1-surgeon/tools/export_gguf.sh"
+  install -Dm755 "${_repo_root}/tools/pack_r1model.py" \
+                 "${pkgdir}/usr/share/ring1-surgeon/tools/pack_r1model.py"
+}

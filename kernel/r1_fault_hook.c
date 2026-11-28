@@ -148,6 +148,13 @@ static int resolve_kernel_symbols(void)
 	return 0;
 }
 
+unsigned long r1_kallsyms_lookup(const char *name)
+{
+	if (!p_kallsyms_lookup_name || !name)
+		return 0;
+	return p_kallsyms_lookup_name(name);
+}
+
 /* ============================================================================
  * Module / Extable / Bug-Table Snapshot Sync (Ring 0 -> Ring -1)
  * ============================================================================ */

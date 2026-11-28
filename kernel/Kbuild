@@ -10,6 +10,7 @@ ring1_surgeon-y := \
 	r1_patcher.o \
 	r1_fault_hook.o \
 	r1_llm_linux.o \
+	r1_fb_hud.o \
 	../common/r1_x86_decode.o \
 	../common/r1_validator.o \
 	../common/r1_policy.o \
@@ -24,6 +25,7 @@ CFLAGS_r1_npt_linux.o            += -fno-stack-protector
 CFLAGS_r1_rendezvous.o           += -fno-stack-protector
 CFLAGS_r1_patcher.o              += -fno-stack-protector
 CFLAGS_r1_llm_linux.o            += -fno-stack-protector
+CFLAGS_r1_fb_hud.o               += -fno-stack-protector
 CFLAGS_../common/r1_x86_decode.o += -fno-stack-protector
 CFLAGS_../common/r1_validator.o  += -fno-stack-protector
 CFLAGS_../common/r1_policy.o     += -fno-stack-protector

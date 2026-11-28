@@ -28,6 +28,10 @@ static unsigned int start_mode = R1_MODE_AUDIT;
 module_param(start_mode, uint, 0444);
 MODULE_PARM_DESC(start_mode, "Initial operating mode: 0=audit (default), 1=enforce, 2=strict-pf");
 
+static bool disable;
+module_param(disable, bool, 0444);
+MODULE_PARM_DESC(disable, "Emergency bypass: set ring1_surgeon.disable=1 on kernel cmdline to skip Ring -1 launch");
+
 struct r1_global *g_r1;
 struct r1_ring0_ctl g_r0_ctl;
 DEFINE_MUTEX(g_r1_ctrl_lock);
@@ -414,6 +418,11 @@ static int __init ring1_surgeon_init(void)
 {
 	int rc;
 
+	if (disable) {
+		pr_notice("ring1_surgeon: disabled via ring1_surgeon.disable=1 cmdline parameter.\n");
+		return -ENODEV;
+	}
+
 	if (start_mode > R1_MODE_STRICT_PF)
 		start_mode = R1_MODE_AUDIT;
 
@@ -440,6 +449,8 @@ static int __init ring1_surgeon_init(void)
 	rc = r1_fault_hook_init();
 	if (rc)
 		goto err_cpus;
+
+	r1_fb_hud_init(g_r1);
 
 	rc = r1_npt_linux_init(g_r1);
 	if (rc)
@@ -510,6 +521,7 @@ err_pm:
 	misc_deregister(&g_r1_misc);
 err_npt:
 	r1_npt_linux_destroy(g_r1);
+	r1_fb_hud_exit(g_r1);
 err_hook:
 	r1_fault_hook_exit();
 err_cpus:
@@ -553,6 +565,7 @@ static void __exit ring1_surgeon_exit(void)
 
 	if (g_r1) {
 		r1_llm_unload_model(false);
+		r1_fb_hud_exit(g_r1);
 		r1_npt_linux_destroy(g_r1);
 		r1_fault_hook_exit();
 		r1_svm_free_cpus(g_r1);

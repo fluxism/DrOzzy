@@ -1,0 +1,23 @@
+post_install() {
+  echo ">>> DrOzzy (ring1-surgeon-dkms) installed."
+  echo ">>> Default mode in /etc/ring1-surgeon.conf is 'audit' (safe non-mutating)."
+  echo ">>> Enable & start service:"
+  echo ">>>   sudo systemctl enable --now ring1-surgeon.service"
+  echo ">>> Verify all CPUs in Ring -1:"
+  echo ">>>   sudo surgeonctl status"
+  echo ">>> Pause cleanly before running KVM/QEMU:"
+  echo ">>>   sudo surgeonctl pause-for-kvm && ... && sudo surgeonctl resume"
+  echo ">>> Emergency boot bypass (Limine kernel cmdline): ring1_surgeon.disable=1"
+}
+
+post_upgrade() {
+  echo ">>> Reload service after DKMS rebuild if active:"
+  echo ">>>   sudo systemctl try-restart ring1-surgeon.service"
+}
+
+pre_remove() {
+  systemctl disable --now ring1-surgeon.service 2>/dev/null || true
+  if lsmod | grep -q '^ring1_surgeon '; then
+    rmmod ring1_surgeon 2>/dev/null || true
+  fi
+}
