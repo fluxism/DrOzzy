@@ -97,20 +97,25 @@ sudo surgeonctl resume
 
 ## 6. Optional Tier 1 Bare-Metal `.r1m` LLM Weights
 
-By default, DrOzzy operates with **Tier 0 deterministic <1 ms triage** (zero model memory required). To enable optional Tier 1 bare-metal quantized LLM triage inside NPT-isolated (`Present=0`) RAM:
+By default, DrOzzy operates with **Tier 0 deterministic <1 ms triage** (zero model memory required). To enable the upstream PoC's base model (**OpenBMB `MiniCPM5-2B` `Q4_K_M`**, ~1.67 GiB in NPT-isolated `Present=0` RAM) with one command (zero extra Python dependencies required):
 
 ```bash
-# Convert a HuggingFace/GGUF model (e.g., Qwen3-0.6B Q4_K_M) into .r1m format:
-/usr/share/ring1-surgeon/tools/export_gguf.sh /path/to/model.gguf /tmp/export_dir
-python3 /usr/share/ring1-surgeon/tools/pack_r1model.py /tmp/export_dir /tmp/model.r1m
-sudo install -Dm640 /tmp/model.r1m /var/lib/ring1-surgeon/model.r1m
+/usr/share/ring1-surgeon/tools/setup_minicpm5_r1m.sh --install
+```
 
-# Load dynamically into NPT-isolated Ring -1 RAM:
+Or pack any custom/fine-tuned Llama/MiniCPM5 `Q4_K_M` GGUF + `tokenizer.json` manually:
+
+```bash
+python3 /usr/share/ring1-surgeon/tools/pack_r1model.py \
+  --gguf /path/to/model-q4_k_m.gguf \
+  --hf-dir /path/to/hf_dir_with_tokenizer_json \
+  --out /tmp/model.r1m
+sudo install -Dm640 /tmp/model.r1m /var/lib/ring1-surgeon/model.r1m
 sudo surgeonctl model load /var/lib/ring1-surgeon/model.r1m
 sudo surgeonctl status
 ```
 
-To persist across reboots, uncomment `model_path = /var/lib/ring1-surgeon/model.r1m` in `/etc/ring1-surgeon.conf`.
+To persist across reboots, set `model_path = /var/lib/ring1-surgeon/minicpm5-2b.r1m` in `/etc/ring1-surgeon.conf` (`--install` sets this automatically).
 
 ---
 

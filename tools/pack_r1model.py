@@ -3,18 +3,120 @@
 Pack a Llama/MiniCPM5 Q4_K_M GGUF + HuggingFace byte-level BPE tokenizer.json
 into a dynamic-size, page-aligned Ring -1 binary (.r1m) for DrOzzy.
 
-Unlike the upstream PoC (which padded to a hardcoded 2 GiB QEMU NVDIMM),
-DrOzzy loads .r1m files dynamically into NPT-isolated (Present=0) RAM of exact
-4 KiB-aligned size via `surgeonctl model load /var/lib/ring1-surgeon/<name>.r1m`.
+Zero external Python dependencies required (includes a built-in GGUF v2/v3 reader).
 """
 from __future__ import annotations
 import argparse
 import json
+import mmap
 import os
 import struct
 import sys
 
 DTYPE_MAP = {"F32": 0, "Q4_K": 1, "Q6_K": 2}
+GGML_TYPE_NAMES = {
+    0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "Q5_0", 7: "Q5_1",
+    8: "Q8_0", 9: "Q8_1", 10: "Q2_K", 11: "Q3_K", 12: "Q4_K", 13: "Q5_K",
+    14: "Q6_K", 15: "Q8_K", 30: "BF16",
+}
+GGML_BLOCK_SPEC = {
+    "F32":  (1, 4),
+    "F16":  (1, 2),
+    "BF16": (1, 2),
+    "Q4_K": (256, 144),
+    "Q6_K": (256, 210),
+}
+SCALAR_FMT = {
+    0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i",
+    6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d",
+}
+
+
+class MinimalGGUF:
+    """Zero-dependency mmap-backed GGUF v2/v3 reader."""
+
+    def __init__(self, path: str):
+        self._fp = open(path, "rb")
+        self._mm = mmap.mmap(self._fp.fileno(), 0, access=mmap.ACCESS_READ)
+        self.meta: dict[str, object] = {}
+        self.tensors: dict[str, dict] = {}
+        self._parse()
+
+    def close(self):
+        self._mm.close()
+        self._fp.close()
+
+    def _read_str(self, off: int) -> tuple[str, int]:
+        n = struct.unpack_from("<Q", self._mm, off)[0]
+        off += 8
+        return self._mm[off:off + n].decode("utf-8", "replace"), off + n
+
+    def _skip_val(self, off: int, vt: int) -> int:
+        if vt == 8:
+            _, off = self._read_str(off)
+            return off
+        if vt == 9:
+            et, cnt = struct.unpack_from("<IQ", self._mm, off)
+            off += 12
+            if et in SCALAR_FMT:
+                return off + cnt * struct.calcsize(SCALAR_FMT[et])
+            for _ in range(cnt):
+                off = self._skip_val(off, et)
+            return off
+        return off + struct.calcsize(SCALAR_FMT[vt])
+
+    def _parse(self):
+        magic, ver, n_tensors, n_kv = struct.unpack_from("<4sIQQ", self._mm, 0)
+        if magic != b"GGUF" or ver not in (2, 3):
+            raise ValueError(f"Unsupported GGUF header: magic={magic!r} ver={ver}")
+        off = 24
+        for _ in range(n_kv):
+            k, off = self._read_str(off)
+            vt = struct.unpack_from("<I", self._mm, off)[0]
+            off += 4
+            if vt in SCALAR_FMT:
+                fmt = SCALAR_FMT[vt]
+                self.meta[k] = struct.unpack_from(fmt, self._mm, off)[0]
+                off += struct.calcsize(fmt)
+            elif vt == 8:
+                self.meta[k], off = self._read_str(off)
+            else:
+                off = self._skip_val(off, vt)
+
+        alignment = int(self.meta.get("general.alignment", 32))
+        raw_tensors = []
+        for _ in range(n_tensors):
+            name, off = self._read_str(off)
+            nd = struct.unpack_from("<I", self._mm, off)[0]
+            off += 4
+            dims = struct.unpack_from(f"<{nd}Q", self._mm, off)
+            off += 8 * nd
+            tt, rel_off = struct.unpack_from("<IQ", self._mm, off)
+            off += 12
+            tname = GGML_TYPE_NAMES.get(tt, f"UNKNOWN_{tt}")
+            raw_tensors.append((name, dims, tname, rel_off))
+
+        data_base = (off + alignment - 1) & ~(alignment - 1)
+        for name, dims, tname, rel_off in raw_tensors:
+            nelem = 1
+            for d in dims:
+                nelem *= d
+            if tname not in GGML_BLOCK_SPEC:
+                nbytes = 0
+            else:
+                bs, bb = GGML_BLOCK_SPEC[tname]
+                nbytes = (nelem // bs) * bb
+            self.tensors[name] = {
+                "dims": dims,
+                "type": tname,
+                "file_off": data_base + rel_off,
+                "nbytes": nbytes,
+            }
+
+    def slice_tensor(self, name: str) -> memoryview:
+        t = self.tensors[name]
+        s = t["file_off"]
+        return memoryview(self._mm)[s:s + t["nbytes"]]
 
 
 def bytes_to_unicode():
@@ -44,35 +146,39 @@ def align4096(n: int) -> int:
 def main():
     ap = argparse.ArgumentParser(description="Pack GGUF + HF tokenizer into .r1m")
     ap.add_argument("--gguf", required=True, help="Input Q4_K_M GGUF path")
-    ap.add_argument("--hf-dir", required=True, help="Directory containing tokenizer.json")
+    ap.add_argument("--hf-dir", required=True, help="Directory containing tokenizer.json (or direct path to tokenizer.json)")
     ap.add_argument("--out", required=True, help="Output .r1m file path")
-    ap.add_argument("--gguf-py", default=os.environ.get("LLAMA_GGUF_PY", ""), help="Optional gguf-py path")
     args = ap.parse_args()
 
-    if args.gguf_py:
-        sys.path.insert(0, args.gguf_py)
-    from gguf import GGUFReader
-
     print(f"[PACK] Reading GGUF: {args.gguf}")
-    r = GGUFReader(args.gguf)
-    tmap = {t.name: t for t in r.tensors}
+    g = MinimalGGUF(args.gguf)
+    arch = str(g.meta.get("general.architecture", "llama"))
 
-    dim = int(r.get_field("llama.embedding_length").contents())
-    n_layers = int(r.get_field("llama.block_count").contents())
-    ffn_dim = int(r.get_field("llama.feed_forward_length").contents())
-    n_heads = int(r.get_field("llama.attention.head_count").contents())
-    n_kv_heads = int(r.get_field("llama.attention.head_count_kv").contents())
+    def mf(suffix: str):
+        for prefix in (arch, "llama"):
+            k = f"{prefix}.{suffix}"
+            if k in g.meta:
+                return g.meta[k]
+        raise KeyError(f"Missing GGUF metadata key: {arch}.{suffix}")
+
+    dim = int(mf("embedding_length"))
+    n_layers = int(mf("block_count"))
+    ffn_dim = int(mf("feed_forward_length"))
+    n_heads = int(mf("attention.head_count"))
+    n_kv_heads = int(mf("attention.head_count_kv"))
     head_dim = dim // n_heads
-    rms_eps = float(r.get_field("llama.attention.layer_norm_rms_epsilon").contents())
-    rope_theta = float(r.get_field("llama.rope.freq_base").contents())
-    vocab_size = int(tmap["output.weight"].shape[1])
+    rms_eps = float(mf("attention.layer_norm_rms_epsilon"))
+    rope_theta = float(mf("rope.freq_base"))
+    vocab_size = int(g.tensors["output.weight"]["dims"][1])
 
     print(
-        f"[PACK] Model: dim={dim} layers={n_layers} ffn={ffn_dim} "
-        f"heads={n_heads}/{n_kv_heads} vocab={vocab_size} eps={rms_eps} theta={rope_theta}"
+        f"[PACK] Model ({arch}): dim={dim} layers={n_layers} ffn={ffn_dim} "
+        f"heads={n_heads}/{n_kv_heads} head_dim={head_dim} vocab={vocab_size} "
+        f"eps={rms_eps} theta={rope_theta}"
     )
 
-    with open(os.path.join(args.hf_dir, "tokenizer.json"), "r", encoding="utf-8") as f:
+    tok_path = args.hf_dir if os.path.isfile(args.hf_dir) else os.path.join(args.hf_dir, "tokenizer.json")
+    with open(tok_path, "r", encoding="utf-8") as f:
         tj = json.load(f)
     vocab_dict = tj["model"]["vocab"]
     added_tokens = {a["id"]: a["content"] for a in tj.get("added_tokens", [])}
@@ -152,10 +258,14 @@ def main():
 
     tdescs = []
     for name in tensor_names:
-        t = tmap[name]
-        dt = DTYPE_MAP[t.tensor_type.name]
-        nb = int(t.n_bytes)
-        tdescs.append((cur, dt, nb, t))
+        if name not in g.tensors:
+            raise KeyError(f"Required tensor missing from GGUF: {name}")
+        t = g.tensors[name]
+        if t["type"] not in DTYPE_MAP:
+            raise ValueError(f"Unsupported tensor dtype for Ring -1 engine: {name} is {t['type']} (need F32/Q4_K/Q6_K)")
+        dt = DTYPE_MAP[t["type"]]
+        nb = int(t["nbytes"])
+        tdescs.append((cur, dt, nb, name))
         cur = align64(cur + nb)
 
     total_used = align4096(cur)
@@ -194,13 +304,16 @@ def main():
         out.write(vocab_pool)
         out.seek(ht_off)
         out.write(ht_buf)
-        for idx, (off, dt, nb, t) in enumerate(tdescs):
+        for idx, (off, dt, nb, name) in enumerate(tdescs):
             out.seek(off)
-            out.write(memoryview(t.data).tobytes())
-            if idx % 90 == 0:
+            mv = g.slice_tensor(name)
+            out.write(mv)
+            mv.release()
+            if idx % 90 == 0 or idx + 1 == len(tdescs):
                 print(f"[PACK] Wrote tensor {idx + 1}/{len(tdescs)}...")
         out.truncate(total_used)
 
+    g.close()
     print(f"[PACK] DONE -> {args.out} ({total_used / (1024**2):.2f} MiB, page-aligned)")
 
 

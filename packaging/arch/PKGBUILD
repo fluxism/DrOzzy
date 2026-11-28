@@ -1,7 +1,7 @@
 # Maintainer: fluxism <https://github.com/fluxism/DrOzzy>
 pkgname=ring1-surgeon-dkms
 pkgver=1.0.0
-pkgrel=2
+pkgrel=3
 pkgdesc="Production full-SMP late-launch AMD SVM Ring -1 Kernel Surgeon hypervisor (DKMS + CLI + daemon)"
 arch=('x86_64')
 url="https://github.com/fluxism/DrOzzy"
@@ -64,4 +64,6 @@ package() {
                  "${pkgdir}/usr/share/ring1-surgeon/tools/export_gguf.sh"
   install -Dm755 "${_repo_root}/tools/pack_r1model.py" \
                  "${pkgdir}/usr/share/ring1-surgeon/tools/pack_r1model.py"
+  install -Dm755 "${_repo_root}/tools/setup_minicpm5_r1m.sh" \
+                 "${pkgdir}/usr/share/ring1-surgeon/tools/setup_minicpm5_r1m.sh"
 }

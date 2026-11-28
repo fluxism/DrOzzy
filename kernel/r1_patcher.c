@@ -337,10 +337,40 @@ static notrace u32 execute_surgeon_pipeline(struct r1_global *g, struct r1_cpu *
 
 	/* 4. Two-Tier Fault Triage:
 	 *    - Tier 1 (Optional .r1m LLM) runs first if loaded & fault passes hard safety gate.
-	 *    - Tier 0 (Deterministic Fast-Path Surgeon) runs whenever no LLM loaded or as fallback.
+	 *    - Tier 0 (Deterministic Fast-Path Surgeon) runs whenever no LLM loaded OR as
+	 *      safety-net fallback if an untuned Tier 1 LLM fails to emit a valid patch.
 	 *    Both tiers enforce the IDENTICAL non-overridable Ring -1 hard safety policy! */
-	if (!r1_llm_try_triage(g, c, info, verdict_out))
+	if (r1_llm_try_triage(g, c, info, verdict_out)) {
+		if (verdict_out->tier == R1_TIER_LLM &&
+		    verdict_out->action != R1_ACT_PATCH_BYTES &&
+		    verdict_out->action != R1_ACT_AUDIT_ONLY &&
+		    verdict_out->action != R1_ACT_PASS_TO_LINUX) {
+			r1_verdict_t t0_v;
+			char llm_diag[96];
+
+			copy_str_safe(llm_diag, verdict_out->diagnosis, sizeof(llm_diag));
+			r1_tier0_triage(&g->policy, info, &t0_v);
+			if (t0_v.action == R1_ACT_PATCH_BYTES || t0_v.action == R1_ACT_AUDIT_ONLY) {
+				*verdict_out = t0_v;
+				if (llm_diag[0]) {
+					size_t p = 0;
+					const char *pfx = "LLM: ";
+					const char *mid = " | T0 fallback: ";
+					char merged[160];
+					while (*pfx && p + 1 < sizeof(merged)) merged[p++] = *pfx++;
+					for (size_t k = 0; llm_diag[k] && p + 1 < sizeof(merged); k++)
+						merged[p++] = llm_diag[k];
+					while (*mid && p + 1 < sizeof(merged)) merged[p++] = *mid++;
+					for (size_t k = 0; t0_v.diagnosis[k] && p + 1 < sizeof(merged); k++)
+						merged[p++] = t0_v.diagnosis[k];
+					merged[p] = '\0';
+					copy_str_safe(verdict_out->diagnosis, merged, sizeof(verdict_out->diagnosis));
+				}
+			}
+		}
+	} else {
 		r1_tier0_triage(&g->policy, info, verdict_out);
+	}
 
 	/* 5. If PATCH_BYTES approved, quiesce ALL CPUs via NMI Rendezvous & write patch safely */
 	if (verdict_out->action == R1_ACT_PATCH_BYTES) {

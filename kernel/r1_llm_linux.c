@@ -191,7 +191,7 @@ static notrace void format_llm_prompt(const r1_fault_info_t *info, const r1_x86_
 	append_str(out, cap, &p, " RSP=");
 	append_hex64(out, cap, &p, info->rsp);
 	append_str(out, cap, &p, "\nCTX: lock=0 irq=0 extable=0 stack_ok=1 obs=1\n");
-	append_str(out, cap, &p, "Output ONLY 3 lines:\nDIAGNOSIS: <short>\nACTION: <PATCH_BYTES | PASS_TO_LINUX | HALT_FOR_DUMP>\nPATCH: <hex or NONE>");
+	append_str(out, cap, &p, "Reply ONLY 3 lines: DIAGNOSIS, ACTION (PATCH_BYTES or HALT_FOR_DUMP), PATCH (hex bytes or NONE).");
 }
 
 /* Override weak stub in r1_patcher.c! */
@@ -226,16 +226,42 @@ notrace bool r1_llm_try_triage(struct r1_global *g, struct r1_cpu *c,
 	/* Full Zen 5 XCR0-aware XSAVE/XRSTOR around Ring -1 AVX2 inference */
 	r1_host_fpu_enter(c, &fpu_saved);
 	r1_llm_generate(&g->llm,
-			"Ring -1 Kernel Surgeon. Output 3 lines only: DIAGNOSIS, ACTION, PATCH.",
-			prompt, llm_out, sizeof(llm_out), 64, &ptok, &gtok, NULL, NULL);
+			"Ring -1 Kernel Surgeon. Reply ONLY 3 lines:\n"
+			"DIAGNOSIS: <short>\nACTION: PATCH_BYTES\nPATCH: <exact-len hex>\n"
+			"Examples: ud2->90 90; div ecx->31 c0; NULL store->90s.",
+			prompt, llm_out, sizeof(llm_out), 40, &ptok, &gtok, NULL, NULL);
 	r1_host_fpu_exit(c, &fpu_saved);
 
 	/* Immediately release all AP workers back to Linux via VMRUN */
 	r1_rendezvous_end(g, c);
 
+	atomic64_inc(&g->llm_inferences);
 	accepted = r1_apply_llm_proposal(&g->policy, info, llm_out, out);
-	if (accepted)
-		atomic64_inc(&g->llm_inferences);
+	if (!accepted && llm_out[0]) {
+		/* Preserve LLM diagnosis even if proposal falls back to Tier 0 */
+		r1_verdict_t t0_v;
+		r1_tier0_triage(&g->policy, info, &t0_v);
+		if (t0_v.action == R1_ACT_PATCH_BYTES || t0_v.action == R1_ACT_AUDIT_ONLY) {
+			const char *d = llm_out;
+			size_t pos = 0;
+			*out = t0_v;
+			/* Extract first line / DIAGNOSIS text */
+			for (size_t i = 0; llm_out[i]; i++) {
+				if (r1_strncmp(llm_out + i, "DIAGNOSIS:", 10) == 0) {
+					d = llm_out + i + 10;
+					while (*d == ' ') d++;
+					break;
+				}
+			}
+			out->diagnosis[0] = '\0';
+			append_str(out->diagnosis, sizeof(out->diagnosis), &pos, "MiniCPM5: ");
+			while (*d && *d != '\n' && *d != '\r' && pos + 32 < sizeof(out->diagnosis))
+				out->diagnosis[pos++] = *d++;
+			out->diagnosis[pos] = '\0';
+			append_str(out->diagnosis, sizeof(out->diagnosis), &pos, " | T0 patch");
+			return true;
+		}
+	}
 	return accepted;
 }
 

@@ -532,6 +532,11 @@ bool r1_apply_llm_proposal(const r1_policy_cfg_t *cfg, const r1_fault_info_t *in
 	}
 
 	if (r1_strncmp(act, "PASS_TO_LINUX", 13) == 0) {
+		/* PASS_TO_LINUX is only valid when Linux can actually handle the fault
+		 * (CPL=3, _ASM_EXTABLE, or WARN_ON). For unhandled Ring 0 faults, reject
+		 * LLM PASS_TO_LINUX so Tier 0 deterministic surgeon can safely recover! */
+		if (info->cpl == 0 && !(info->ctx_flags & (R1_CTX_EXTABLE | R1_CTX_BUG_WARN)))
+			return false;
 		out->action = R1_ACT_PASS_TO_LINUX;
 		out->tier = R1_TIER_LLM;
 		r1_strscpy_local(out->diagnosis, diag, sizeof(out->diagnosis));
